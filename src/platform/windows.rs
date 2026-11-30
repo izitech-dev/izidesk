@@ -4201,7 +4201,8 @@ pub fn message_box(text: &str) {
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect::<Vec<u16>>();
-    let caption = "RustDesk Output"
+    // IZIDESK: o título da caixa de mensagem leva o nome do programa.
+    let caption = crate::get_app_name()
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect::<Vec<u16>>();

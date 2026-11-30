@@ -2763,6 +2763,19 @@ pub fn main_get_printer_names() -> SyncReturn<String> {
 }
 
 pub fn main_get_common(key: String) -> String {
+    // IZIDESK: consultas da janela da edição Cliente.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        if key == "izidesk-install-state" {
+            return crate::izidesk::install_state();
+        }
+        if key == "izidesk-session-count" {
+            #[cfg(windows)]
+            return crate::izidesk::controlled_session_count().to_string();
+            #[cfg(not(windows))]
+            return "0".to_owned();
+        }
+    }
     if key == "is-printer-installed" {
         #[cfg(target_os = "windows")]
         {

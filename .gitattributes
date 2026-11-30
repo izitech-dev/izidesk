@@ -11,3 +11,4 @@
 *.png binary
 *.exe binary
 *.msi binary
+*.webp binary

@@ -53,6 +53,8 @@ class _DesktopTabPageState extends State<DesktopTabPage> {
           key: const ValueKey(kTabLabelHomePage),
         )));
     if (bind.isIncomingOnly()) {
+      // IZIDESK: a janela do Cliente desenha a própria barra de título.
+      stateGlobal.showTabBar.value = false;
       tabController.onSelected = (key) {
         if (key == kTabLabelHomePage) {
           windowManager.setSize(getIncomingOnlyHomeSize());

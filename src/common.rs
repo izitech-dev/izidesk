@@ -2506,7 +2506,32 @@ pub fn rustdesk_interval(i: Interval) -> ThrottledInterval {
     ThrottledInterval::new(i)
 }
 
+/// IZIDESK: configuração embutida da edição, definida na compilação pela variável
+/// IZIDESK_EDITION ("cliente", o padrão, ou "operador").
+///
+/// Edição Cliente: janela só de recebimento (suporte rápido), sem senha na tela.
+/// A conexão só é aceita com a senha permanente do aparelho, que a Plataforma
+/// guarda; a janela de "quem está conectado" do motor fica escondida.
+fn load_izidesk_edition() {
+    if option_env!("IZIDESK_EDITION").unwrap_or("cliente") == "operador" {
+        return;
+    }
+    config::HARD_SETTINGS
+        .write()
+        .unwrap()
+        .insert("conn-type".to_owned(), "incoming".to_owned());
+    let mut overwrite = config::OVERWRITE_SETTINGS.write().unwrap();
+    for (k, v) in [
+        ("approve-mode", "password"),
+        ("verification-method", "use-permanent-password"),
+        ("allow-hide-cm", "Y"),
+    ] {
+        overwrite.insert(k.to_owned(), v.to_owned());
+    }
+}
+
 pub fn load_custom_client() {
+    load_izidesk_edition();
     #[cfg(debug_assertions)]
     if let Ok(data) = std::fs::read_to_string("./custom.txt") {
         read_custom_client(data.trim());

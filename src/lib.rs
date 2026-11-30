@@ -23,6 +23,9 @@ pub use self::rendezvous_mediator::*;
 pub mod common;
 #[cfg(not(any(target_os = "ios")))]
 pub mod ipc;
+/// IZIDESK: apoio à janela da edição Cliente.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub mod izidesk;
 #[cfg(not(any(
     target_os = "android",
     target_os = "ios",

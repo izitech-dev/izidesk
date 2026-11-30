@@ -18,6 +18,10 @@ env:
   VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
   VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"
   VERSION: "1.5.3"
+  # Edição compilada ("cliente" = janela de suporte rápido; "operador" = tela completa)
+  # e a versão do IZIDESK que aparece no nome do arquivo.
+  IZIDESK_EDITION: "cliente"
+  IZIDESK_VERSION: "2.0"
   UPLOAD_ARTIFACT: "${{ inputs.upload-artifact }}"
   SIGN_BASE_URL: "-2"
 
@@ -126,6 +130,20 @@ jobs:
           Remove-Item -Path "usbmmidd_v2\deviceinstaller64.exe", "usbmmidd_v2\deviceinstaller.exe", "usbmmidd_v2\usbmmidd.bat"
           mv -Force .\usbmmidd_v2 ./rustdesk
 
+      - name: find Runner.res
+        # Leva o ícone e os dados de versão do programa para o executável empacotado.
+        continue-on-error: true
+        shell: bash
+        run: |
+          runner_res=$(find . -name "Runner.res" | head -1);
+          if [ "$runner_res" == "" ]; then
+            echo "Runner.res: not found";
+          else
+            echo "Runner.res: $runner_res";
+            cp "$runner_res" ./libs/portable/Runner.res;
+            ls -l ./libs/portable/Runner.res;
+          fi
+
       - name: Build self-extracted executable
         shell: bash
         run: |
@@ -135,12 +153,12 @@ jobs:
           python3 ./generate.py -f ../../rustdesk/ -o . -e ../../rustdesk/IZIDESK.exe
           popd
           mkdir -p ./output
-          mv ./target/release/rustdesk-portable-packer.exe ./output/IZIDESK-${{ env.VERSION }}-x86_64.exe
+          mv ./target/release/rustdesk-portable-packer.exe ./output/IZIDESK-${{ env.IZIDESK_VERSION }}-x86_64.exe
           sha256sum ./output/IZIDESK-*.exe
 
       - name: Upload IZIDESK.exe
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: IZIDESK-windows-x64
-          path: ./output/IZIDESK-${{ env.VERSION }}-x86_64.exe
+          path: ./output/IZIDESK-${{ env.IZIDESK_VERSION }}-x86_64.exe
           if-no-files-found: error

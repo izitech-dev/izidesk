@@ -105,20 +105,25 @@ pub fn goto_install() {
 
 #[inline]
 pub fn install_me(_options: String, _path: String, _silent: bool, _debug: bool) {
+    // IZIDESK: a janela acompanha a instalação pelo estado abaixo e mostra o
+    // resultado no próprio cartão. Se falhar, o programa continua aberto.
+    #[cfg(windows)]
+    crate::izidesk::set_install_state("running");
     #[cfg(windows)]
     std::thread::spawn(move || {
         if let Err(err) = crate::platform::windows::install_me(&_options, _path, _silent, _debug) {
             log::error!("Installation failed: {err:#}");
-            if !_silent
-                && !err
-                    .downcast_ref::<::windows::core::Error>()
-                    .is_some_and(|err| {
-                        err.code() == ::windows::Win32::Foundation::ERROR_CANCELLED.to_hresult()
-                    })
-            {
-                crate::platform::windows::message_box(&format!("Installation failed:\n{err:#}!"));
-            }
+            let cancelled = err
+                .downcast_ref::<::windows::core::Error>()
+                .is_some_and(|err| {
+                    err.code() == ::windows::Win32::Foundation::ERROR_CANCELLED.to_hresult()
+                });
+            crate::izidesk::set_install_state(if cancelled { "cancelled" } else { "error" });
+            return;
         }
+        crate::izidesk::set_install_state("done");
+        // Dá tempo de a janela mostrar "Instalado com sucesso" antes de sair.
+        std::thread::sleep(std::time::Duration::from_millis(1500));
         std::process::exit(0);
     });
 }

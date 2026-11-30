@@ -3874,10 +3874,11 @@ Widget loadIcon(double size) {
 
 var imcomingOnlyHomeSize = Size(280, 300);
 Size getIncomingOnlyHomeSize() {
+  // IZIDESK: janela fixa do Cliente, 420 x 576 de área útil (igual à da versão 1.23).
+  // Os dois valores somados compensam a moldura invisível da janela no Windows.
   final magicWidth = isWindows ? 11.0 : 2.0;
   final magicHeight = 10.0;
-  return imcomingOnlyHomeSize +
-      Offset(magicWidth, kDesktopRemoteTabBarHeight + magicHeight);
+  return Size(420 + magicWidth, 576 + magicHeight);
 }
 
 Size getIncomingOnlySettingsSize() {
