@@ -49,6 +49,30 @@ if [ -f "$CMAKE" ]; then
   sed -i "s/set(BINARY_NAME \"rustdesk\")/set(BINARY_NAME \"${APP_NAME}\")/" "$CMAKE"
 fi
 
+# 5) Os dados que aparecem nas Propriedades do programa instalado (Runner.rc): a versão do
+#    IZIDESK no lugar da do Flutter, o número da compilação no quarto campo e, na edição
+#    Operador, o nome dela. "IZIDESK-Operador" é o nome do arquivo; exibido, vai com espaço.
+RC="$RUSTDESK_DIR/flutter/windows/runner/Runner.rc"
+VERSAO="${IZIDESK_VERSION:-2.0}"
+COMPILACAO="${IZIDESK_BUILD:-0}"
+if ! printf '%s' "$VERSAO" | grep -Eq '^[0-9]+(\.[0-9]+){0,2}$' || ! printf '%s' "$COMPILACAO" | grep -Eq '^[0-9]+$'; then
+  echo "ERRO: versão ou número de compilação inválido: $VERSAO / $COMPILACAO" >&2
+  exit 1
+fi
+IFS=. read -r V1 V2 V3 _ <<< "${VERSAO}.0.0"
+NOME_EXIBIDO="${APP_NAME//-/ }"
+if [ -f "$RC" ]; then
+  sed -i "s/^#define VERSION_AS_NUMBER FLUTTER_VERSION_MAJOR,.*/#define VERSION_AS_NUMBER ${V1},${V2},${V3},${COMPILACAO}/" "$RC"
+  sed -i "s/^#define VERSION_AS_STRING FLUTTER_VERSION\r\?\$/#define VERSION_AS_STRING \"${VERSAO}\"/" "$RC"
+  sed -i "s/VALUE \"FileDescription\", \"IZIDESK\"/VALUE \"FileDescription\", \"${NOME_EXIBIDO}\"/" "$RC"
+  sed -i "s/VALUE \"ProductName\", \"IZIDESK\"/VALUE \"ProductName\", \"${NOME_EXIBIDO}\"/" "$RC"
+  sed -i "s/VALUE \"OriginalFilename\", \"IZIDESK.exe\"/VALUE \"OriginalFilename\", \"${APP_NAME}.exe\"/" "$RC"
+  grep -q "^#define VERSION_AS_NUMBER ${V1},${V2},${V3},${COMPILACAO}" "$RC" || { echo "FALHOU: versão do arquivo no Runner.rc"; exit 1; }
+  grep -q "^#define VERSION_AS_STRING \"${VERSAO}\"" "$RC" || { echo "FALHOU: versão do produto no Runner.rc"; exit 1; }
+  grep -q "VALUE \"ProductName\", \"${NOME_EXIBIDO}\"" "$RC" || { echo "FALHOU: nome do produto no Runner.rc"; exit 1; }
+  echo "   versão exibida = ${VERSAO} (arquivo ${V1}.${V2}.${V3}.${COMPILACAO}) | nome exibido = ${NOME_EXIBIDO}"
+fi
+
 echo "== Resultado =="
 grep -n "set(BINARY_NAME" "$CMAKE" 2>/dev/null | head -1
 grep -n 'RwLock::new("'"${APP_NAME}"'".to_owned())' "$CFG" || { echo "FALHOU: APP_NAME"; exit 1; }

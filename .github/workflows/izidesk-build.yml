@@ -31,7 +31,10 @@ env:
   # Cada um tem nome, pasta e configuração próprios, e os dois convivem no mesmo computador.
   IZIDESK_EDITION: "${{ inputs.edicao || 'cliente' }}"
   IZIDESK_APP_NAME: "${{ inputs.edicao == 'operador' && 'IZIDESK-Operador' || 'IZIDESK' }}"
+  # A versão do IZIDESK que as pessoas veem (Propriedades do arquivo, Painel de Controle) e o
+  # número desta compilação, que vira o quarto campo da versão do arquivo (2.0.0.N).
   IZIDESK_VERSION: "2.0"
+  IZIDESK_BUILD: "${{ github.run_number }}"
   UPLOAD_ARTIFACT: "${{ inputs.upload-artifact }}"
   SIGN_BASE_URL: "-2"
 
@@ -199,7 +202,9 @@ jobs:
           python3 ./generate.py -f ../../rustdesk/ -o . -e "../../rustdesk/${IZIDESK_APP_NAME}.exe"
           popd
           mkdir -p ./output
-          mv ./target/release/rustdesk-portable-packer.exe "./output/${IZIDESK_APP_NAME}-${IZIDESK_VERSION}-x86_64.exe"
+          # O arquivo sai só com o nome do programa: IZIDESK.exe ou IZIDESK-Operador.exe.
+          # A versão está nas Propriedades dele (2.0.0.<número da compilação>).
+          mv ./target/release/rustdesk-portable-packer.exe "./output/${IZIDESK_APP_NAME}.exe"
           sha256sum ./output/*.exe
 
       - name: Upload IZIDESK.exe
@@ -207,7 +212,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: IZIDESK-windows-x64
-          path: ./output/IZIDESK-${{ env.IZIDESK_VERSION }}-x86_64.exe
+          path: ./output/IZIDESK.exe
           if-no-files-found: error
 
       # O repositório é público, e quem tem conta no GitHub baixa os artefatos. O Operador
@@ -221,10 +226,10 @@ jobs:
         run: |
           cd ./output
           openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt \
-            -in "IZIDESK-Operador-${IZIDESK_VERSION}-x86_64.exe" \
-            -out "IZIDESK-Operador-${IZIDESK_VERSION}-x86_64.exe.cifrado" \
+            -in "IZIDESK-Operador.exe" \
+            -out "IZIDESK-Operador.exe.cifrado" \
             -pass env:IZIDESK_ARTIFACT_PASSWORD
-          rm -f "IZIDESK-Operador-${IZIDESK_VERSION}-x86_64.exe"
+          rm -f "IZIDESK-Operador.exe"
           ls -l
 
       - name: Upload IZIDESK-Operador (cifrado)
@@ -232,5 +237,5 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: IZIDESK-Operador-windows-x64-cifrado
-          path: ./output/IZIDESK-Operador-${{ env.IZIDESK_VERSION }}-x86_64.exe.cifrado
+          path: ./output/IZIDESK-Operador.exe.cifrado
           if-no-files-found: error
