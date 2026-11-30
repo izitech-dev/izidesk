@@ -317,6 +317,9 @@ impl RendezvousMediator {
             }
         }
         crate::hbbs_http::sync::start();
+        // IZIDESK: o Cliente se enrola na Plataforma a partir do processo que atende as conexões.
+        #[cfg(target_os = "windows")]
+        crate::izidesk_plataforma::start();
         #[cfg(target_os = "windows")]
         if crate::platform::is_installed() && crate::is_server() {
             crate::updater::start_auto_update();

@@ -129,6 +129,8 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
   String _id = '';
   bool _leuEstado = false;
   int _estadoDoServico = 0; // -1 sem conexão, 0 iniciando, 1 pronto
+  // O que a Plataforma respondeu: '' iniciando, 'ok', 'sem-plataforma' ou 'atualizar'.
+  String _plataforma = '';
   int _sessoes = 0;
   bool _instalado = false;
 
@@ -172,8 +174,13 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
   Future<void> _atualizar() async {
     _tique++;
     try {
-      final texto = gFFI.serverModel.serverId.text;
-      final id = RegExp(r'^[0-9 ]+$').hasMatch(texto) ? texto.trim() : '';
+      // A ID da tela é a da Estação na Plataforma (9 dígitos, em três grupos), a mesma
+      // que o Console usa. A ID do motor fica só por dentro.
+      final plataforma = await bind.mainGetOption(key: 'izidesk-plataforma');
+      final cru = await bind.mainGetOption(key: 'izidesk-estacao-id');
+      final id = plataforma == 'ok' && RegExp(r'^[0-9]{9}$').hasMatch(cru)
+          ? '${cru.substring(0, 3)} ${cru.substring(3, 6)} ${cru.substring(6)}'
+          : '';
       final estado = jsonDecode(await bind.mainGetConnectStatus())
           as Map<String, dynamic>;
       final n = (estado['status_num'] as int?) ?? -1;
@@ -186,11 +193,13 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
       if (!mounted) return;
       if (id != _id ||
           n != _estadoDoServico ||
+          plataforma != _plataforma ||
           !_leuEstado ||
           sessoes != _sessoes) {
         setState(() {
           _id = id;
           _estadoDoServico = n;
+          _plataforma = plataforma;
           _leuEstado = true;
           _sessoes = sessoes;
         });
@@ -204,8 +213,17 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
     if (!_leuEstado || _estadoDoServico == 0) {
       return const _Aviso(_Tipo.neutro, 'Iniciando…');
     }
-    if (_estadoDoServico != 1) {
+    // O Token deste programa não vale mais: a frase é a mesma do IZIDESK 1.23.
+    if (_plataforma == 'atualizar') {
+      return const _Aviso(_Tipo.erro,
+          'Este instalador precisa ser atualizado. Avise o suporte.');
+    }
+    if (_estadoDoServico != 1 || _plataforma == 'sem-plataforma') {
       return const _Aviso(_Tipo.erro, 'Sem conexão com o Servidor');
+    }
+    // Conectado ao servidor de conexão, mas a Plataforma ainda não devolveu a ID.
+    if (_plataforma != 'ok') {
+      return const _Aviso(_Tipo.neutro, 'Iniciando…');
     }
     if (_sessoes > 0) {
       return const _Aviso(_Tipo.ok, 'Suporte Conectado');
@@ -577,8 +595,9 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
           ),
           const SizedBox(width: 10),
           Expanded(
+            // Duas linhas: só a frase do programa vencido precisa da segunda.
             child: Text(aviso.texto,
-                maxLines: 1,
+                maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: _t(13.5, w: FontWeight.w600, c: cores.texto, lh: 18)),
           ),

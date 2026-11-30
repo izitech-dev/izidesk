@@ -26,6 +26,9 @@ pub mod ipc;
 /// IZIDESK: apoio à janela da edição Cliente.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod izidesk;
+/// IZIDESK: a ligação do Cliente com a Plataforma (senha por aparelho, enrolamento, batimento).
+#[cfg(windows)]
+pub mod izidesk_plataforma;
 #[cfg(not(any(
     target_os = "android",
     target_os = "ios",
