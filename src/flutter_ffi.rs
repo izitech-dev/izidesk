@@ -2775,6 +2775,16 @@ pub fn main_get_common(key: String) -> String {
             #[cfg(not(windows))]
             return "0".to_owned();
         }
+        // IZIDESK Operador: o acesso de uma Estação e quem está on-line, pedidos à Plataforma.
+        #[cfg(windows)]
+        {
+            if let Some(id) = key.strip_prefix("izidesk-operador-conectar:") {
+                return crate::izidesk_operador::conectar(id);
+            }
+            if let Some(ids) = key.strip_prefix("izidesk-operador-situacao:") {
+                return crate::izidesk_operador::situacao(ids);
+            }
+        }
     }
     if key == "is-printer-installed" {
         #[cfg(target_os = "windows")]

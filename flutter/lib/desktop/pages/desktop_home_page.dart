@@ -13,6 +13,7 @@ import 'package:flutter_hbb/desktop/pages/connection_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/desktop/pages/izidesk_cliente_home.dart';
+import 'package:flutter_hbb/desktop/pages/izidesk_operador_home.dart';
 import 'package:flutter_hbb/desktop/widgets/update_progress.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/server_model.dart';
@@ -63,6 +64,10 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     if (isIncomingOnly) {
       // IZIDESK: a edição Cliente tem a sua própria janela (suporte rápido).
       return const IzideskClienteHome();
+    }
+    if (bind.isOutgoingOnly()) {
+      // IZIDESK Operador: a janela de quem atende (conectar por ID, Favoritos e Recentes).
+      return const IzideskOperadorHome();
     }
     return _buildBlock(
         child: Row(

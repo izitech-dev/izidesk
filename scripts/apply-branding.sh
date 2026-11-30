@@ -13,6 +13,15 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck disable=SC1091
 source "$REPO_ROOT/branding/config.env"
 
+# A edição Operador é outro programa, com nome próprio (IZIDESK-Operador): assim ela tem
+# pasta, configuração e endereço de link separados e convive com o IZIDESK do cliente no
+# mesmo computador. O nome não leva espaço: ele vira esquema de link e chave de registro.
+APP_NAME="${IZIDESK_APP_NAME:-$APP_NAME}"
+if ! printf '%s' "$APP_NAME" | grep -Eq '^[A-Za-z][A-Za-z0-9-]*$'; then
+  echo "ERRO: nome de programa inválido: $APP_NAME" >&2
+  exit 1
+fi
+
 CFG="$RUSTDESK_DIR/libs/hbb_common/src/config.rs"
 if [ ! -f "$CFG" ]; then
   echo "ERRO: não encontrei $CFG (o checkout do RustDesk trouxe o submódulo hbb_common?)" >&2

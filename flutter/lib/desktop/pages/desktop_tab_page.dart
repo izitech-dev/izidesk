@@ -64,6 +64,9 @@ class _DesktopTabPageState extends State<DesktopTabPage> {
           setResizable(true);
         }
       };
+    } else if (bind.isOutgoingOnly()) {
+      // IZIDESK Operador: a janela desenha a própria barra de título.
+      stateGlobal.showTabBar.value = false;
     }
   }
 

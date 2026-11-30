@@ -6,6 +6,13 @@ name: Compilar IZIDESK (Windows x64)
 on:
   workflow_dispatch:
     inputs:
+      edicao:
+        description: "Qual programa compilar"
+        type: choice
+        options:
+          - cliente
+          - operador
+        default: cliente
       upload-artifact:
         description: "Subir o IZIDESK.exe como artefato"
         type: boolean
@@ -18,9 +25,12 @@ env:
   VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
   VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"
   VERSION: "1.5.3"
-  # Edição compilada ("cliente" = janela de suporte rápido; "operador" = tela completa)
-  # e a versão do IZIDESK que aparece no nome do arquivo.
-  IZIDESK_EDITION: "cliente"
+  # Dois programas saem deste mesmo código:
+  #  - "cliente": o IZIDESK que o cliente abre (janela de suporte rápido, só recebe);
+  #  - "operador": o IZIDESK-Operador de quem atende (só conecta para fora).
+  # Cada um tem nome, pasta e configuração próprios, e os dois convivem no mesmo computador.
+  IZIDESK_EDITION: "${{ inputs.edicao || 'cliente' }}"
+  IZIDESK_APP_NAME: "${{ inputs.edicao == 'operador' && 'IZIDESK-Operador' || 'IZIDESK' }}"
   IZIDESK_VERSION: "2.0"
   UPLOAD_ARTIFACT: "${{ inputs.upload-artifact }}"
   SIGN_BASE_URL: "-2"
@@ -65,6 +75,21 @@ jobs:
             exit 1
           fi
           echo "Token de Provisionamento presente."
+
+      # O Operador de teste leva a chave dele embutida. Por isso o executável NÃO sai daqui
+      # em claro: sobe só o pacote cifrado com a senha do Segredo IZIDESK_ARTIFACT_PASSWORD.
+      - name: Conferir a chave do Operador e a senha do pacote
+        if: env.IZIDESK_EDITION == 'operador'
+        shell: bash
+        env:
+          IZIDESK_OPERATOR_KEY: ${{ secrets.IZIDESK_OPERATOR_KEY }}
+          IZIDESK_ARTIFACT_PASSWORD: ${{ secrets.IZIDESK_ARTIFACT_PASSWORD }}
+        run: |
+          if [ -z "$IZIDESK_OPERATOR_KEY" ] || [ -z "$IZIDESK_ARTIFACT_PASSWORD" ]; then
+            echo "::error::Faltam os Segredos IZIDESK_OPERATOR_KEY e IZIDESK_ARTIFACT_PASSWORD neste repositório."
+            exit 1
+          fi
+          echo "Chave do Operador e senha do pacote presentes."
 
       - name: Restore bridge files
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -116,6 +141,7 @@ jobs:
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
         with:
           prefix-key: windows-2022
+          key: ${{ env.IZIDESK_EDITION }}
 
       - name: Setup vcpkg with Github Actions binary cache
         uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
@@ -137,8 +163,10 @@ jobs:
       - name: Build rustdesk
         env:
           # Token de Provisionamento da Plataforma (Segredo do repositório). Vai embutido no
-          # executável, como no IZIDESK 1.23; não aparece no código nem nos registros.
-          IZIDESK_PROVISIONING_TOKEN: ${{ secrets.IZIDESK_PROVISIONING_TOKEN }}
+          # executável do Cliente, como no IZIDESK 1.23; não aparece no código nem nos registros.
+          IZIDESK_PROVISIONING_TOKEN: ${{ inputs.edicao != 'operador' && secrets.IZIDESK_PROVISIONING_TOKEN || '' }}
+          # Chave de teste do Operador: só entra na edição Operador. O Cliente nunca a leva.
+          IZIDESK_OPERATOR_KEY: ${{ inputs.edicao == 'operador' && secrets.IZIDESK_OPERATOR_KEY || '' }}
         run: |
           python3 .\build.py --portable --flutter --skip-portable-pack --hwcodec --vram
           mv ./flutter/build/windows/x64/runner/Release ./rustdesk
@@ -168,15 +196,41 @@ jobs:
           sed -i '/dpiAware/d' res/manifest.xml
           pushd ./libs/portable
           pip3 install -r requirements.txt
-          python3 ./generate.py -f ../../rustdesk/ -o . -e ../../rustdesk/IZIDESK.exe
+          python3 ./generate.py -f ../../rustdesk/ -o . -e "../../rustdesk/${IZIDESK_APP_NAME}.exe"
           popd
           mkdir -p ./output
-          mv ./target/release/rustdesk-portable-packer.exe ./output/IZIDESK-${{ env.IZIDESK_VERSION }}-x86_64.exe
-          sha256sum ./output/IZIDESK-*.exe
+          mv ./target/release/rustdesk-portable-packer.exe "./output/${IZIDESK_APP_NAME}-${IZIDESK_VERSION}-x86_64.exe"
+          sha256sum ./output/*.exe
 
       - name: Upload IZIDESK.exe
+        if: env.IZIDESK_EDITION != 'operador'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: IZIDESK-windows-x64
           path: ./output/IZIDESK-${{ env.IZIDESK_VERSION }}-x86_64.exe
+          if-no-files-found: error
+
+      # O repositório é público, e quem tem conta no GitHub baixa os artefatos. O Operador
+      # de teste leva uma chave dentro, então só o pacote cifrado sobe (AES-256, com a senha
+      # do Segredo). O executável em claro é apagado antes do envio.
+      - name: Cifrar o IZIDESK-Operador
+        if: env.IZIDESK_EDITION == 'operador'
+        shell: bash
+        env:
+          IZIDESK_ARTIFACT_PASSWORD: ${{ secrets.IZIDESK_ARTIFACT_PASSWORD }}
+        run: |
+          cd ./output
+          openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt \
+            -in "IZIDESK-Operador-${IZIDESK_VERSION}-x86_64.exe" \
+            -out "IZIDESK-Operador-${IZIDESK_VERSION}-x86_64.exe.cifrado" \
+            -pass env:IZIDESK_ARTIFACT_PASSWORD
+          rm -f "IZIDESK-Operador-${IZIDESK_VERSION}-x86_64.exe"
+          ls -l
+
+      - name: Upload IZIDESK-Operador (cifrado)
+        if: env.IZIDESK_EDITION == 'operador'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: IZIDESK-Operador-windows-x64-cifrado
+          path: ./output/IZIDESK-Operador-${{ env.IZIDESK_VERSION }}-x86_64.exe.cifrado
           if-no-files-found: error

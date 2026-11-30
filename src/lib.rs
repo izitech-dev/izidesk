@@ -29,6 +29,9 @@ pub mod izidesk;
 /// IZIDESK: a ligação do Cliente com a Plataforma (senha por aparelho, enrolamento, batimento).
 #[cfg(windows)]
 pub mod izidesk_plataforma;
+/// IZIDESK Operador: o acesso de uma Estação, pedido à Plataforma.
+#[cfg(windows)]
+pub mod izidesk_operador;
 #[cfg(not(any(
     target_os = "android",
     target_os = "ios",

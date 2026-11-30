@@ -28,6 +28,7 @@ import 'package:flutter_hbb/models/desktop_render_texture.dart';
 import 'package:flutter_hbb/models/terminal_model.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
+import 'package:flutter_hbb/utils/izidesk_miniaturas.dart';
 import 'package:flutter_hbb/utils/http_service.dart' as http;
 import 'package:tuple/tuple.dart';
 import 'package:image/image.dart' as img2;
@@ -135,6 +136,11 @@ class FfiModel with ChangeNotifier {
   bool isRefreshing = false;
 
   Timer? timerScreenshot;
+
+  // IZIDESK Operador: a miniatura do cartão é uma captura que a sessão pede por conta própria.
+  Timer? _izideskMiniaturaTimer;
+  Timer? _izideskMiniaturaPrazo;
+  bool _izideskMiniaturaPedida = false;
 
   Rect? get rect => _rect;
   bool get isOriginalResolutionSet =>
@@ -262,6 +268,30 @@ class FfiModel with ChangeNotifier {
     clearPermissions();
     waitForImageTimer?.cancel();
     timerScreenshot?.cancel();
+    _izideskMiniaturaTimer?.cancel();
+    _izideskMiniaturaPrazo?.cancel();
+    _izideskMiniaturaPedida = false;
+  }
+
+  /// IZIDESK Operador: pede a tela da Estação 5 segundos depois de conectar e a cada 2 minutos.
+  /// A última que chegar fica como miniatura do cartão, só neste computador.
+  void _izideskAgendaMiniatura(SessionID sessionId) {
+    if (!isDesktop || !bind.isOutgoingOnly()) return;
+    void pede() {
+      final tela = _pi.currentDisplay == kAllDisplayValue ? 0 : _pi.currentDisplay;
+      _izideskMiniaturaPedida = true;
+      _izideskMiniaturaPrazo?.cancel();
+      // Se a resposta não vier, a próxima captura pedida pelo Operador volta a abrir a janela dela.
+      _izideskMiniaturaPrazo = Timer(const Duration(seconds: 20), () {
+        _izideskMiniaturaPedida = false;
+      });
+      bind.sessionTakeScreenshot(sessionId: sessionId, display: tela);
+    }
+
+    _izideskMiniaturaTimer?.cancel();
+    Timer(const Duration(seconds: 5), pede);
+    _izideskMiniaturaTimer =
+        Timer.periodic(const Duration(seconds: 120), (_) => pede());
   }
 
   setConnectionType(
@@ -339,6 +369,7 @@ class FfiModel with ChangeNotifier {
         handleMultipleWindowsSession(evt, sessionId, peerId);
       } else if (name == 'peer_info') {
         handlePeerInfo(evt, peerId, false);
+        _izideskAgendaMiniatura(sessionId);
       } else if (name == 'sync_peer_info') {
         handleSyncPeerInfo(evt, sessionId, peerId);
       } else if (name == 'sync_platform_additions') {
@@ -486,6 +517,17 @@ class FfiModel with ChangeNotifier {
     timerScreenshot?.cancel();
     timerScreenshot = null;
     final msg = evt['msg'] ?? '';
+    // IZIDESK Operador: a captura pedida para a miniatura é guardada sem perguntar nada.
+    if (_izideskMiniaturaPedida) {
+      _izideskMiniaturaPedida = false;
+      _izideskMiniaturaPrazo?.cancel();
+      if (msg.isEmpty) {
+        bind.sessionHandleScreenshot(
+            sessionId: sessionId,
+            action: '0:${izideskCaminhoDaMiniatura(peerId)}');
+      }
+      return;
+    }
     final msgBoxType = 'custom-nook-nocancel-hasclose';
     final msgBoxTitle = 'Take screenshot';
     final dialogManager = parent.target!.dialogManager;

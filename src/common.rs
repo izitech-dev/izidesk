@@ -2512,8 +2512,15 @@ pub fn rustdesk_interval(i: Interval) -> ThrottledInterval {
 /// Edição Cliente: janela só de recebimento (suporte rápido), sem senha na tela.
 /// A conexão só é aceita com a senha permanente do aparelho, que a Plataforma
 /// guarda; a janela de "quem está conectado" do motor fica escondida.
+///
+/// Edição Operador: só conecta para fora. O computador de quem atende não recebe
+/// conexão por este programa.
 fn load_izidesk_edition() {
     if option_env!("IZIDESK_EDITION").unwrap_or("cliente") == "operador" {
+        config::HARD_SETTINGS
+            .write()
+            .unwrap()
+            .insert("conn-type".to_owned(), "outgoing".to_owned());
         return;
     }
     config::HARD_SETTINGS
