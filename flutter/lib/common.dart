@@ -3875,9 +3875,11 @@ Widget loadIcon(double size) {
 var imcomingOnlyHomeSize = Size(280, 300);
 Size getIncomingOnlyHomeSize() {
   // IZIDESK: janela fixa do Cliente, 420 x 576 de área útil (igual à da versão 1.23).
-  // Os dois valores somados compensam a moldura invisível da janela no Windows.
+  // Os dois valores somados compensam a moldura invisível da janela no Windows: a largura
+  // perde as duas laterais, a altura perde só a de baixo (a janela não tem a barra do sistema).
+  // Medido no programa real em 30/11 (escala 125%): com 10 na altura a área útil saía com 580.
   final magicWidth = isWindows ? 11.0 : 2.0;
-  final magicHeight = 10.0;
+  final magicHeight = isWindows ? 6.0 : 10.0;
   return Size(420 + magicWidth, 576 + magicHeight);
 }
 
