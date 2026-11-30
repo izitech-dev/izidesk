@@ -1,0 +1,19 @@
+# Artefatos de build
+/build/
+/dist/
+/out/
+*.exe
+*.msi
+*.zip
+
+# Código do RustDesk buscado pela compilação (nunca versionar aqui)
+/upstream/
+/rustdesk/
+
+# Ferramentas
+node_modules/
+
+# Sistema
+Thumbs.db
+.DS_Store
+*.log
