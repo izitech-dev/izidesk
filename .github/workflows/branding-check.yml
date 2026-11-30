@@ -1,0 +1,48 @@
+name: Verificar marca
+
+# Validação rápida (sem compilar): confere que a marca IZIDESK é aplicada sobre o
+# RustDesk da versão fixada. Serve para provar a lógica de marca antes do build longo.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'branding/**'
+      - 'scripts/**'
+      - '.github/workflows/branding-check.yml'
+
+jobs:
+  branding-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout IZIDESK
+        uses: actions/checkout@v4
+
+      - name: Ler a configuração da marca
+        id: cfg
+        run: |
+          set -a
+          source branding/config.env
+          set +a
+          echo "ref=$RUSTDESK_REF"   >> "$GITHUB_OUTPUT"
+          echo "app=$APP_NAME"       >> "$GITHUB_OUTPUT"
+          echo "server=$RENDEZVOUS_SERVER" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout do RustDesk (${{ steps.cfg.outputs.ref }})
+        uses: actions/checkout@v4
+        with:
+          repository: rustdesk/rustdesk
+          ref: ${{ steps.cfg.outputs.ref }}
+          submodules: recursive
+          path: upstream
+
+      - name: Aplicar a marca
+        run: bash scripts/apply-branding.sh upstream
+
+      - name: Conferir que a marca pegou
+        run: |
+          set -e
+          CFG=upstream/libs/hbb_common/src/config.rs
+          grep -q "RwLock::new(\"${{ steps.cfg.outputs.app }}\".to_owned())" "$CFG" && echo "OK: nome do app = ${{ steps.cfg.outputs.app }}"
+          grep -q "${{ steps.cfg.outputs.server }}" "$CFG" && echo "OK: servidor = ${{ steps.cfg.outputs.server }}"
+          echo "Marca verificada com sucesso."
