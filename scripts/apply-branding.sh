@@ -33,7 +33,15 @@ sed -i "s|pub const RENDEZVOUS_SERVERS: &\[&str\] = &\[\"[^\"]*\"\];|pub const R
 # 3) Chave PÚBLICA do servidor embutida (exige que só o cliente IZIDESK use o relé).
 sed -i "s|pub const RS_PUB_KEY: &str = \"[^\"]*\";|pub const RS_PUB_KEY: \&str = \"${RS_PUB_KEY}\";|" "$CFG"
 
+# 4) Nome do executavel. O instalador procura "<APP_NAME>.exe"; se o exe nascer como
+#    rustdesk.exe, a instalacao falha ("nao encontra IZIDESK.exe"). Trocar o BINARY_NAME.
+CMAKE="$RUSTDESK_DIR/flutter/windows/CMakeLists.txt"
+if [ -f "$CMAKE" ]; then
+  sed -i "s/set(BINARY_NAME \"rustdesk\")/set(BINARY_NAME \"${APP_NAME}\")/" "$CMAKE"
+fi
+
 echo "== Resultado =="
+grep -n "set(BINARY_NAME" "$CMAKE" 2>/dev/null | head -1
 grep -n 'RwLock::new("'"${APP_NAME}"'".to_owned())' "$CFG" || { echo "FALHOU: APP_NAME"; exit 1; }
 grep -n "RENDEZVOUS_SERVERS:" "$CFG" | head -1
 grep -n "RS_PUB_KEY:" "$CFG" | head -1
