@@ -78,10 +78,32 @@ fn so_digitos(texto: &str) -> String {
     texto.chars().filter(|c| c.is_ascii_digit()).collect()
 }
 
+/// Uma vez por computador: as Estações acessadas antes de a "Escala adaptada" virar o padrão
+/// guardaram a "Escala original" no arquivo delas, e o arquivo vale mais que o padrão. Aqui
+/// elas passam à adaptada. Depois disso, o que o Operador escolher na barra da sessão fica.
+fn adapta_a_escala_das_estacoes_ja_acessadas() {
+    use hbb_common::config::{LocalConfig, PeerConfig};
+    const MARCA: &str = "izidesk-operador-escala-adaptada";
+    static UMA_VEZ: std::sync::Once = std::sync::Once::new();
+    UMA_VEZ.call_once(|| {
+        if LocalConfig::get_option(MARCA) == "Y" {
+            return;
+        }
+        for (id, _, mut estacao) in PeerConfig::peers(None) {
+            if estacao.view_style == "original" {
+                estacao.view_style = "adaptive".to_owned();
+                estacao.store(&id);
+            }
+        }
+        LocalConfig::set_option(MARCA.to_owned(), "Y".to_owned());
+    });
+}
+
 /// O acesso de uma Estação, pelo ID de 9 dígitos. Devolve um JSON:
 /// `{"ok":true,"engineId":…,"password":…,"name":…}` ou `{"ok":false,"erro":"frase para a tela"}`.
 #[tokio::main(flavor = "current_thread")]
 pub async fn conectar(id_da_estacao: &str) -> String {
+    adapta_a_escala_das_estacoes_ja_acessadas();
     let id = so_digitos(id_da_estacao);
     if id.len() != 9 {
         return falha("O ID tem nove dígitos.");
@@ -97,6 +119,7 @@ pub async fn conectar(id_da_estacao: &str) -> String {
 /// Devolve `{"ok":true,"stations":[{"stationId":…,"online":…,"name":…}]}` ou `{"ok":false,…}`.
 #[tokio::main(flavor = "current_thread")]
 pub async fn situacao(ids: &str) -> String {
+    adapta_a_escala_das_estacoes_ja_acessadas();
     let lista: Vec<String> = ids
         .split(',')
         .map(so_digitos)

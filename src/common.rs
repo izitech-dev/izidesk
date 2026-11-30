@@ -2521,6 +2521,14 @@ fn load_izidesk_edition() {
             .write()
             .unwrap()
             .insert("conn-type".to_owned(), "outgoing".to_owned());
+        // A tela da Estação abre inteira dentro da janela ("Escala adaptada"), e acompanha
+        // o tamanho da janela do Operador. O padrão do motor é a "Escala original" (um ponto
+        // da Estação = um ponto daqui), que rola a imagem atrás do mouse quando a tela de lá
+        // é maior. Quem quiser a original numa Estação troca na barra da sessão.
+        config::DEFAULT_DISPLAY_SETTINGS
+            .write()
+            .unwrap()
+            .insert("view_style".to_owned(), "adaptive".to_owned());
         return;
     }
     config::HARD_SETTINGS
