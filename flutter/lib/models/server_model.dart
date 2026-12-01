@@ -12,6 +12,7 @@ import 'package:window_manager/window_manager.dart';
 
 import '../common.dart';
 import '../common/formatter/id_formatter.dart';
+import '../desktop/pages/izidesk_cartao_suporte.dart';
 import '../desktop/pages/server_page.dart' as desktop;
 import '../desktop/widgets/tabbar_widget.dart';
 import '../mobile/pages/server_page.dart';
@@ -585,6 +586,13 @@ class ServerModel with ChangeNotifier {
         closable: false,
         onTap: () {},
         page: desktop.buildConnectionCard(client)));
+    // IZIDESK Cliente: o cartão "Suporte conectado" aparece por cima sem tomar o foco e
+    // recolhe sozinho (a janela do motor tomava o foco e minimizava em 3 segundos).
+    if (izideskCliente) {
+      parent.target?.chatModel
+          .updateConnIdOfKey(MessageKey(client.peerId, client.id));
+      return;
+    }
     Future.delayed(Duration.zero, () async {
       if (!hideCm) windowOnTop(null);
     });
@@ -764,6 +772,9 @@ class ServerModel with ChangeNotifier {
         if (client.incomingVoiceCall) {
           if (isAndroid) {
             showVoiceCallDialog(client);
+          } else if (izideskCliente) {
+            // IZIDESK Cliente: o pedido aparece no cartão, que se abre sozinho.
+            showCmWindow();
           } else {
             // Has incoming phone call, let's set the window on top.
             Future.delayed(Duration.zero, () {

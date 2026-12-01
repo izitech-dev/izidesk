@@ -596,21 +596,24 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
           child: Text(translate('Transfer file')),
           onPressed: () => connectWithToken(isFileTransfer: true)),
     );
-    v.add(
-      TTextMenu(
-          child: Text(translate('View camera')),
-          onPressed: () => connectWithToken(isViewCamera: true)),
-    );
-    v.add(
-      TTextMenu(
-          child: Text('${translate('Terminal')} (beta)'),
-          onPressed: () => connectWithToken(isTerminal: true)),
-    );
-    v.add(
-      TTextMenu(
-          child: Text(translate('TCP tunneling')),
-          onPressed: () => connectWithToken(isTcpTunneling: true)),
-    );
+    // IZIDESK Operador: câmera, terminal e túnel ficam desligados no Cliente; os botões saem.
+    if (!izideskOperador) {
+      v.add(
+        TTextMenu(
+            child: Text(translate('View camera')),
+            onPressed: () => connectWithToken(isViewCamera: true)),
+      );
+      v.add(
+        TTextMenu(
+            child: Text('${translate('Terminal')} (beta)'),
+            onPressed: () => connectWithToken(isTerminal: true)),
+      );
+      v.add(
+        TTextMenu(
+            child: Text(translate('TCP tunneling')),
+            onPressed: () => connectWithToken(isTcpTunneling: true)),
+      );
+    }
   }
   // note
   // IZIDESK Operador: sem a Nota (ela pede login numa conta do motor original).

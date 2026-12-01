@@ -19,6 +19,7 @@ import 'package:flutter_hbb/desktop/widgets/refresh_wrapper.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:flutter_hbb/utils/izidesk_registro_de_erros.dart';
+import 'package:flutter_hbb/desktop/pages/izidesk_cartao_suporte.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
@@ -297,8 +298,16 @@ void runConnectionManagerScreen() async {
   _runApp(
     '',
     const DesktopServerPage(),
-    MyTheme.currentThemeMode(),
+    izideskCliente ? ThemeMode.light : MyTheme.currentThemeMode(),
   );
+  if (izideskCliente) {
+    // IZIDESK Cliente: a janela de atendimento é o cartão "Suporte conectado".
+    gFFI.serverModel.hideCm = false;
+    await izideskCartaoMostraJanela(inicio: true);
+    _isCmReadyToShow = true;
+    listenUniLinks(handleByFlutter: false);
+    return;
+  }
   final hide = await bind.cmGetConfig(name: "hide_cm") == 'true';
   gFFI.serverModel.hideCm = hide;
   if (hide) {
@@ -314,6 +323,10 @@ void runConnectionManagerScreen() async {
 bool _isCmReadyToShow = false;
 
 showCmWindow({bool isStartup = false}) async {
+  if (izideskCliente) {
+    await izideskCartaoMostraJanela(inicio: isStartup);
+    return;
+  }
   if (isStartup) {
     WindowOptions windowOptions = getHiddenTitleBarWindowOptions(
         size: kConnectionManagerWindowSizeClosedChat, alwaysOnTop: true);
@@ -381,6 +394,8 @@ void _runApp(
         GlobalCupertinoLocalizations.delegate,
       ],
       supportedLocales: supportedLocales,
+      // IZIDESK: português do Brasil, qualquer que seja o idioma do Windows.
+      locale: const Locale('pt'),
       navigatorObservers: [
         // FirebaseAnalyticsObserver(analytics: analytics),
         BotToastNavigatorObserver(),
@@ -522,6 +537,8 @@ class _AppState extends State<App> with WidgetsBindingObserver {
             GlobalCupertinoLocalizations.delegate,
           ],
           supportedLocales: supportedLocales,
+          // IZIDESK: português do Brasil, qualquer que seja o idioma do Windows.
+          locale: const Locale('pt'),
           navigatorObservers: [
             // FirebaseAnalyticsObserver(analytics: analytics),
             BotToastNavigatorObserver(),

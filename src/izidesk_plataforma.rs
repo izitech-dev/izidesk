@@ -53,8 +53,23 @@ pub fn start() {
         if !config::is_incoming_only() {
             return;
         }
+        limpa_servico_parado();
         std::thread::spawn(laco);
     });
+}
+
+/// A marca "stop-service" desliga o registro no servidor de conexão: com ela, o Cliente abre,
+/// mostra a ID e fica em "Iniciando…" para sempre. O Cliente não tem botão de parar o serviço;
+/// a marca que aparece aqui é resto da desinstalação (que a grava antes de remover o serviço e
+/// encerra sem apagar) ou de uma instalação que falhou. Chamado antes de o motor ler a marca.
+fn limpa_servico_parado() {
+    if crate::platform::installing_service() {
+        return;
+    }
+    if config::option2bool("stop-service", &Config::get_option("stop-service")) {
+        log::warn!("IZIDESK: marca de serviço parado encontrada ao abrir; removida");
+        Config::set_option("stop-service".into(), "".into());
+    }
 }
 
 fn valor_da_compilacao(valor: Option<&'static str>) -> Option<&'static str> {
@@ -185,6 +200,15 @@ struct Estacao {
 
 #[tokio::main(flavor = "current_thread")]
 async fn laco() {
+    // Só o processo que atende as conexões fala com a Plataforma, e ele é o dono da comunicação
+    // interna principal. Um processo que perdeu essa disputa (uma segunda cópia, ou o serviço
+    // recém-instalado enquanto a cópia portátil ainda não saiu) encerra em instantes; se
+    // chegasse a trocar a senha e a se enrolar, a Plataforma ficaria com a senha dele, e o
+    // Operador não conseguiria entrar no que de fato atende.
+    while !crate::ipc::izidesk_ipc_principal_ligado() {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+
     // Um ID de uma abertura anterior não vale: só aparece depois que a Plataforma responde.
     gravar_id("");
     gravar_estado("");
@@ -210,7 +234,8 @@ async fn laco() {
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
 
-        let sessoes = crate::Connection::alive_conns().len();
+        // Só as sessões autenticadas: quem bate à porta com a senha errada não é atendimento.
+        let sessoes = crate::Connection::authed_conn_count();
         if sessoes > 0 {
             em_atendimento = true;
             fim_do_atendimento = None;

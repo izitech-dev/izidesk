@@ -205,6 +205,27 @@ pub fn core_main() -> Option<CoreMainAction> {
         crate::platform::elevate_or_run_as_system(click_setup, _is_elevate, _is_run_as_system);
         return None;
     }
+    // IZIDESK Cliente: uma cópia baixada, aberta num computador que já tem o IZIDESK instalado.
+    // Se o instalado for igual ou mais novo, ele é aberto e esta cópia sai; se esta for mais
+    // nova, ela não atende (o instalado continua atendendo) e a janela oferece Atualizar.
+    #[cfg(windows)]
+    if args.is_empty() {
+        match crate::izidesk::situacao_da_copia() {
+            crate::izidesk::CopiaSolta::AbreAInstalada(exe) => {
+                log::info!("IZIDESK: há um IZIDESK instalado igual ou mais novo; abrindo o instalado");
+                if std::process::Command::new(&exe).spawn().is_ok() {
+                    return None;
+                }
+                log::error!("IZIDESK: não foi possível abrir o IZIDESK instalado");
+            }
+            crate::izidesk::CopiaSolta::Atualizar => {
+                log::info!("IZIDESK: esta cópia é mais nova que a instalada; só oferece Atualizar");
+                crate::izidesk::set_modo_da_copia("atualizar");
+                no_server = true;
+            }
+            crate::izidesk::CopiaSolta::Normal => {}
+        }
+    }
     if args.is_empty() || crate::common::is_empty_uni_link(&args[0]) {
         #[cfg(target_os = "macos")]
         {

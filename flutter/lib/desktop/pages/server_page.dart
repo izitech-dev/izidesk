@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/widgets/audio_input.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/desktop/pages/izidesk_cartao_suporte.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_hbb/models/cm_file_model.dart';
@@ -86,6 +87,16 @@ class _DesktopServerPageState extends State<DesktopServerPage>
   @override
   Widget build(BuildContext context) {
     super.build(context);
+    if (izideskCliente) {
+      // IZIDESK Cliente: a janela de atendimento é o cartão "Suporte conectado".
+      return MultiProvider(
+        providers: [
+          ChangeNotifierProvider.value(value: gFFI.serverModel),
+          ChangeNotifierProvider.value(value: gFFI.chatModel),
+        ],
+        child: const IzideskCartaoDeSuporte(),
+      );
+    }
     return MultiProvider(
       providers: [
         ChangeNotifierProvider.value(value: gFFI.serverModel),

@@ -10,6 +10,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/izidesk_operador_icones.dart';
@@ -166,6 +167,125 @@ class _IzSobreState extends State<IzSobre> {
       ),
     );
   }
+}
+
+// ---------------------------------------------------------------- a pergunta
+
+/// Uma pergunta do Operador no padrão do Console (amostra suporte-conectado-v1, item 3): o
+/// ícone no quadrado vermelho-claro, o título, o texto, Cancelar e o botão vermelho da ação
+/// que derruba o atendimento. Enter confirma; Esc cancela.
+Future<bool> izideskPergunta({
+  required String titulo,
+  required String texto,
+  required String confirmar,
+  String icone = 'desligar',
+}) async {
+  final resposta = await gFFI.dialogManager.show<bool>((setState, close, context) {
+    final c = IzCores.of(context);
+    return Container(
+      color: const Color(0x590B1B33),
+      alignment: Alignment.center,
+      child: Focus(
+        autofocus: true,
+        onKeyEvent: (_, evento) {
+          if (evento is! KeyDownEvent) return KeyEventResult.ignored;
+          if (evento.logicalKey == LogicalKeyboardKey.escape) {
+            close(false);
+            return KeyEventResult.handled;
+          }
+          if (evento.logicalKey == LogicalKeyboardKey.enter ||
+              evento.logicalKey == LogicalKeyboardKey.numpadEnter) {
+            close(true);
+            return KeyEventResult.handled;
+          }
+          return KeyEventResult.ignored;
+        },
+        child: Material(
+          type: MaterialType.transparency,
+          child: Container(
+            width: 440,
+            padding: const EdgeInsets.fromLTRB(22, 22, 22, 18),
+            decoration: BoxDecoration(
+              color: c.surf,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: c.linha, width: 1),
+              boxShadow: [BoxShadow(color: c.sombra, blurRadius: 60, offset: const Offset(0, 24))],
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      width: 40,
+                      height: 40,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: c.ruimSuave,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: izIcone(icone, 20, c.ruim),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const SizedBox(height: 2),
+                          Text(titulo, style: izTexto(17, c.texto, w: FontWeight.w800)),
+                          const SizedBox(height: 4),
+                          Text(texto, style: izTexto(13.4, c.texto2, lh: 19)),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 18),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    IzSobre(
+                      aoTocar: () => close(false),
+                      builder: (sobre) => Container(
+                        height: 38,
+                        padding: const EdgeInsets.symmetric(horizontal: 18),
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: sobre ? c.quieto : c.surf,
+                          border: Border.all(color: c.linha2, width: 1),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text('Cancelar',
+                            style: izTexto(13.4, c.texto2, w: FontWeight.w700)),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    IzSobre(
+                      aoTocar: () => close(true),
+                      builder: (sobre) => Container(
+                        height: 38,
+                        padding: const EdgeInsets.symmetric(horizontal: 18),
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: sobre ? c.ruim.withOpacity(0.88) : c.ruim,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(confirmar,
+                            style: izTexto(13.4, Colors.white, w: FontWeight.w700)),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  });
+  return resposta == true;
 }
 
 // ---------------------------------------------------------------- as abas da janela

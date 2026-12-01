@@ -367,7 +367,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Enable LAN discovery", "Habilitar descoberta da LAN"),
         ("Deny LAN discovery", "Negar descoberta da LAN"),
         ("Write a message", "Escrever uma mensagem"),
-        ("Prompt", "Prompt de comando"),
+        ("Prompt", "Aviso"),
         ("Please wait for confirmation of UAC...", "Favor aguardar a confirmação do UAC..."),
         ("elevated_foreground_window_tip", "A janela atual da área de trabalho remota requer privilégios mais altos para operar, portanto, não é possível usar o mouse e o teclado temporariamente. Você pode solicitar ao usuário remoto para minimizar a janela atual ou clicar no botão de elevação na janela de gerenciamento de conexão. Para evitar esse problema, é recomendável instalar o software no dispositivo remoto."),
         ("Disconnected", "Desconectado"),
@@ -826,5 +826,9 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("install-directory-not-empty-tip", "A pasta selecionada não está vazia. A instalação pode excluir dados existentes. Considere escolher outra pasta."),
         ("Request approval", "Solicitar aprovação"),
         ("Forever", "Para sempre"),
+        // IZIDESK: textos do motor que não tinham tradução.
+        ("Incoming only mode", "Este programa só recebe conexões"),
+        ("Updated successfully!", "Atualizado com sucesso!"),
+        ("Update failed!", "A atualização falhou!"),
     ].iter().cloned().collect();
 }

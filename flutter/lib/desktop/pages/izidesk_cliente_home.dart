@@ -132,6 +132,12 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
   String _plataforma = '';
   int _sessoes = 0;
   bool _instalado = false;
+  // "atualizar": esta cópia é mais nova que o IZIDESK instalado (ela não atende; oferece Atualizar).
+  String _copia = '';
+  // O serviço do IZIDESK instalado: '' (não lido), 'rodando' ou 'parado'.
+  String _servico = '';
+  // A pergunta antes de fechar com o suporte conectado.
+  bool _confirmaFechar = false;
 
   bool _copiado = false;
   Timer? _copiadoTimer;
@@ -152,8 +158,12 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
   void initState() {
     super.initState();
     _instalado = bind.mainIsInstalled();
+    // O anel que gira só anda durante a instalação (girando o tempo todo, gastava processador).
     _pulso.repeat();
-    _giro.repeat();
+    () async {
+      final copia = await bind.mainGetCommon(key: 'izidesk-copia');
+      if (mounted && copia != _copia) setState(() => _copia = copia);
+    }();
     _relogio =
         Timer.periodic(const Duration(seconds: 1), (_) => _atualizar());
     _atualizar();
@@ -189,18 +199,27 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
                 await bind.mainGetCommon(key: 'izidesk-session-count')) ??
             0;
       }
+      // Instalado só vale com o serviço no ar; sem ele, volta o botão para reinstalar.
+      var servico = _servico;
+      if (_instalado &&
+          _copia != 'atualizar' &&
+          (_tique % 5 == 1 || servico.isEmpty)) {
+        servico = await bind.mainGetCommon(key: 'izidesk-servico');
+      }
       if (!mounted) return;
       if (id != _id ||
           n != _estadoDoServico ||
           plataforma != _plataforma ||
           !_leuEstado ||
-          sessoes != _sessoes) {
+          sessoes != _sessoes ||
+          servico != _servico) {
         setState(() {
           _id = id;
           _estadoDoServico = n;
           _plataforma = plataforma;
           _leuEstado = true;
           _sessoes = sessoes;
+          _servico = servico;
         });
       }
     } catch (_) {
@@ -208,7 +227,20 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
     }
   }
 
+  /// O IZIDESK instalado, com o serviço de pé.
+  bool get _instaladoNoAr =>
+      _instalado && _copia != 'atualizar' && _servico != 'parado';
+
   _Aviso get _aviso {
+    // Esta cópia é mais nova que a instalada: quem atende é a instalada, até atualizar.
+    if (_copia == 'atualizar') {
+      return const _Aviso(
+          _Tipo.neutro, 'Há uma versão nova do IZIDESK. Clique em Atualizar.');
+    }
+    if (_instalado && _servico == 'parado') {
+      return const _Aviso(
+          _Tipo.erro, 'O serviço do IZIDESK está parado. Clique em Instalar.');
+    }
     if (!_leuEstado || _estadoDoServico == 0) {
       return const _Aviso(_Tipo.neutro, 'Iniciando…');
     }
@@ -244,13 +276,14 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
     launchUrl(Uri.parse('https://$_kPainel'));
   }
 
-  void _instalar() {
+  void _instalar({bool soOServico = false}) {
     if (_fase == 'instalando') return;
     setState(() {
       _fase = 'instalando';
       _passo = 0;
       _erro = '';
     });
+    _giro.repeat();
     _passoTimer?.cancel();
     _passoTimer = Timer.periodic(const Duration(milliseconds: 900), (t) {
       if (!mounted || _fase != 'instalando' || _passo >= 3) {
@@ -259,8 +292,13 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
       }
       setState(() => _passo++);
     });
-    bind.installInstallMe(
-        options: ' startmenu desktopicon', path: bind.installInstallPath());
+    if (soOServico) {
+      // O IZIDESK está instalado, mas o serviço não: recria só o serviço.
+      bind.mainGetCommon(key: 'izidesk-reparar-servico');
+    } else {
+      bind.installInstallMe(
+          options: ' startmenu desktopicon', path: bind.installInstallPath());
+    }
     _instalacaoTimer?.cancel();
     _instalacaoTimer =
         Timer.periodic(const Duration(milliseconds: 400), (t) async {
@@ -272,6 +310,7 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
       if (estado == 'done') {
         t.cancel();
         _passoTimer?.cancel();
+        _giro.stop();
         setState(() {
           _passo = 3;
           _fase = 'feito';
@@ -279,6 +318,7 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
       } else if (estado == 'cancelled' || estado == 'error') {
         t.cancel();
         _passoTimer?.cancel();
+        _giro.stop();
         setState(() {
           _fase = 'erro';
           _erro = estado == 'cancelled'
@@ -292,7 +332,18 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
   void _fecharInstalacao() {
     _passoTimer?.cancel();
     _instalacaoTimer?.cancel();
+    _giro.stop();
     setState(() => _fase = '');
+  }
+
+  /// O X da janela. No IZIDESK portátil, fechar encerra o programa e derruba o atendimento:
+  /// com o suporte conectado, pergunta antes. No instalado, o serviço continua; fecha direto.
+  void _fechar() {
+    if (!_instalado && _sessoes > 0) {
+      setState(() => _confirmaFechar = true);
+      return;
+    }
+    windowManager.close();
   }
 
   @override
@@ -349,6 +400,8 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
             ],
           ),
           if (_fase.isNotEmpty) Positioned.fill(child: _cartaoDeInstalacao()),
+          if (_confirmaFechar && _fase.isEmpty)
+            Positioned.fill(child: _veu(_perguntaDeFechar())),
         ],
       ),
     );
@@ -402,7 +455,7 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
           ),
           const SizedBox(width: 2),
           _Sobre(
-            onTap: () => windowManager.close(),
+            onTap: _fechar,
             builder: (sobre) => Container(
               width: 30,
               height: 30,
@@ -630,7 +683,7 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
           Text('v$kIzideskVersao',
               style: _t(11.5, c: const Color(0xFF94A3B8), tabular: true)),
           const Spacer(),
-          if (_instalado)
+          if (_instaladoNoAr)
             Container(
               padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 14),
               decoration: BoxDecoration(
@@ -650,7 +703,8 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
             )
           else
             _Sobre(
-              onTap: _instalar,
+              onTap: () =>
+                  _instalar(soOServico: _instalado && _copia != 'atualizar'),
               builder: (sobre) => Transform.translate(
                 offset: Offset(0, sobre ? -1 : 0),
                 child: Container(
@@ -677,7 +731,7 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
                     children: [
                       _icone(_icBaixar, 15, Colors.white, traco: 2.2),
                       const SizedBox(width: 8),
-                      Text('Instalar',
+                      Text(_copia == 'atualizar' ? 'Atualizar' : 'Instalar',
                           style:
                               _t(13, w: FontWeight.w700, c: Colors.white)),
                     ],
@@ -701,6 +755,11 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
     } else {
       conteudo = _instalacaoEmAndamento();
     }
+    return _veu(conteudo);
+  }
+
+  /// O véu escuro com o cartão branco no meio (instalação e pergunta de fechar).
+  Widget _veu(Widget conteudo) {
     return ClipRect(
       child: BackdropFilter(
         filter: ui.ImageFilter.blur(sigmaX: 3, sigmaY: 3),
@@ -864,6 +923,80 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
           Text('Abrindo a versão instalada…', style: _t(12, c: _ink2)),
         ],
       ),
+    );
+  }
+
+  /// Amostra aprovada (suporte-conectado-v1): "O suporte está conectado".
+  Widget _perguntaDeFechar() {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 52,
+          height: 52,
+          alignment: Alignment.center,
+          decoration: const BoxDecoration(
+              color: Color(0xFFFDECEC), shape: BoxShape.circle),
+          child: _icone(_icAlerta, 24, const Color(0xFFD93D43), traco: 2.2),
+        ),
+        const SizedBox(height: 12),
+        Text('O suporte está conectado',
+            style: _t(16, w: FontWeight.w800, c: _navy)),
+        const SizedBox(height: 4),
+        Text(
+            'Se fechar o IZIDESK agora, o atendimento é encerrado e o técnico deixa de ver este computador.',
+            textAlign: TextAlign.center,
+            style: _t(12.5, c: _ink2, lh: 17)),
+        const SizedBox(height: 16),
+        Row(
+          children: [
+            Expanded(
+              child: _Sobre(
+                onTap: () => setState(() => _confirmaFechar = false),
+                builder: (sobre) => Container(
+                  height: 38,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: sobre ? const Color(0xFFEEF6FC) : Colors.white,
+                    border: Border.all(color: _borda, width: 1),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text('Cancelar',
+                      style: _t(13, w: FontWeight.w700, c: _navy)),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: _Sobre(
+                onTap: () => windowManager.close(),
+                builder: (sobre) => Container(
+                  height: 38,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: sobre
+                          ? const [Color(0xFFEF6A6E), Color(0xFFDE474D)]
+                          : const [Color(0xFFEC5A5F), Color(0xFFD93D43)],
+                    ),
+                    borderRadius: BorderRadius.circular(10),
+                    boxShadow: const [
+                      BoxShadow(
+                          color: Color(0x47D93D43),
+                          blurRadius: 18,
+                          offset: Offset(0, 8)),
+                    ],
+                  ),
+                  child: Text('Encerrar e fechar',
+                      style: _t(13, w: FontWeight.w700, c: Colors.white)),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
     );
   }
 

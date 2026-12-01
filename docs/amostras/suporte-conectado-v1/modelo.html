@@ -1,0 +1,390 @@
+<meta charset="utf-8">
+<title>IZIDESK Suporte Conectado</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+  /* Página: cabeçalho curto; três palcos (o computador atendido, a janela do IZIDESK, o
+     Operador), cada um com a explicação ao lado; no fim, o que muda e o que fica. */
+  :root{
+    --bg:#f3f6fa; --surface:#ffffff; --fg:#0f172a; --muted:#4b5a70; --title:#0f4c81; --accent:#0f6f9c;
+    --line:rgba(15,23,42,.13); --chip:#e6eff7; --chip-fg:#0f4c81; --chip-on:#0f4c81; --chip-on-fg:#ffffff;
+    --note:#fff7e3; --note-line:#ecd69c; --note-fg:#66500f;
+    --font:"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif;
+  }
+  @media (prefers-color-scheme: dark){
+    :root:not([data-theme="light"]){
+      --bg:#0c1622; --surface:#132132; --fg:#e6edf5; --muted:#a1b3c9; --title:#8fc6ef; --accent:#58bdea;
+      --line:rgba(226,236,247,.16); --chip:#1c2e44; --chip-fg:#b9dbf5; --chip-on:#8fc6ef; --chip-on-fg:#0c1622;
+      --note:#2a2412; --note-line:#5c4c1c; --note-fg:#ecd9a0; color-scheme:dark;
+    }
+  }
+  :root[data-theme="dark"]{
+    --bg:#0c1622; --surface:#132132; --fg:#e6edf5; --muted:#a1b3c9; --title:#8fc6ef; --accent:#58bdea;
+    --line:rgba(226,236,247,.16); --chip:#1c2e44; --chip-fg:#b9dbf5; --chip-on:#8fc6ef; --chip-on-fg:#0c1622;
+    --note:#2a2412; --note-line:#5c4c1c; --note-fg:#ecd9a0; color-scheme:dark;
+  }
+  body{background:var(--bg);color:var(--fg);font-family:var(--font);font-size:15px;line-height:1.55}
+  .page{max-width:1180px;margin:0 auto;padding-block:28px 56px;
+    padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+  .eyebrow{font-size:12px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:var(--accent);margin:0 0 6px}
+  h1{font-size:30px;line-height:1.15;margin:0 0 10px;color:var(--title);text-wrap:balance}
+  h2{font-size:20px;line-height:1.25;margin:0 0 6px;color:var(--title);text-wrap:balance}
+  .lead{color:var(--muted);max-width:72ch;margin:0 0 28px}
+  section{margin:0 0 40px}
+  .row{display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:24px;align-items:start}
+  .row > *{min-width:0}
+  .explica{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:16px 18px}
+  .explica p{margin:0 0 10px;color:var(--muted);font-size:14px}
+  .explica ul{margin:0;padding-left:18px;color:var(--muted);font-size:14px}
+  .explica li{margin:0 0 6px}
+  .explica b{color:var(--fg)}
+  .chips{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 14px}
+  .chip{border:0;border-radius:999px;padding:7px 13px;font:600 13px var(--font);background:var(--chip);color:var(--chip-fg);cursor:pointer}
+  .chip[aria-pressed="true"]{background:var(--chip-on);color:var(--chip-on-fg)}
+  .note{background:var(--note);border:1px solid var(--note-line);color:var(--note-fg);border-radius:12px;padding:14px 16px;margin:0;max-width:80ch;font-size:14px}
+  .cols{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  .cols > div{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:16px 18px;min-width:0}
+  .cols h3{margin:0 0 8px;font-size:15px;color:var(--title)}
+  .cols ul{margin:0;padding-left:18px;color:var(--muted);font-size:14px}
+  .cols li{margin:0 0 6px}
+  .scroller{overflow-x:auto;border-radius:16px}
+  @media (max-width: 900px){ .row{grid-template-columns:minmax(0,1fr)} .cols{grid-template-columns:1fr} }
+  @media (max-width: 520px){ .winstage{justify-content:flex-start;overflow-x:auto} }
+
+  /* ─────────── o computador atendido (fundo de tela simulado; cores fixas) ─────────── */
+  .desk{position:relative;width:100%;min-width:360px;height:560px;border-radius:16px;overflow:hidden;
+    background:radial-gradient(1200px 600px at 20% 10%,#2b6a8f 0%,#153a57 45%,#0b2236 100%)}
+  .desk .icons{position:absolute;left:22px;top:20px;display:grid;gap:22px}
+  .desk .icons span{width:46px;height:46px;border-radius:10px;background:rgba(255,255,255,.16);display:block}
+  .desk .taskbar{position:absolute;left:0;right:0;bottom:0;height:46px;background:rgba(236,241,247,.92);
+    display:flex;align-items:center;justify-content:center;gap:12px;border-top:1px solid rgba(15,23,42,.12)}
+  .desk .taskbar i{width:24px;height:24px;border-radius:6px;background:#9fb3c8;display:block}
+  .desk .taskbar i:first-child{background:#2f7ad9}
+  .desk .clock{position:absolute;right:14px;bottom:8px;font:600 12px var(--font);color:#334155;text-align:right;line-height:1.25}
+  .desk .slot{position:absolute;right:16px;bottom:62px}
+
+  .prod{--navy:#0f4c81; --navy2:#0b3a63; --cyan:#2aa8d8; --ink:#0f172a; --ink2:#475569;
+    --card:#ffffff; --border:rgba(15,23,42,.12); --green:#16a34a; --green-soft:#e7f6ec; --red:#e5484d;
+    --wfont:"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,sans-serif}
+  .prod .sym{display:block;background:url("{{SYM}}") center/contain no-repeat}
+
+  /* o cartão "Suporte conectado" */
+  .sc{width:340px;background:var(--card);color:var(--ink);font-family:var(--wfont);border-radius:14px;overflow:hidden;position:relative;
+    box-shadow:0 0 0 1px rgba(15,23,42,.14),0 18px 40px rgba(6,17,29,.40);-webkit-font-smoothing:antialiased;user-select:none}
+  .sc *{box-sizing:border-box}
+  .sc .hd{height:40px;display:flex;align-items:center;gap:9px;padding:0 6px 0 14px;border-bottom:1px solid var(--border)}
+  .sc .hd .sym{width:18px;height:18px}
+  .sc .hd .wm{font-size:13px;font-weight:800;letter-spacing:.02em;color:var(--navy);flex:1}
+  .sc .wbtn{width:28px;height:28px;border-radius:8px;color:var(--ink2);display:grid;place-items:center;cursor:pointer}
+  .sc .wbtn:hover{background:#eef2f7}
+  .sc .bd{padding:14px 16px 16px}
+  .sc .status{display:flex;align-items:center;gap:10px;min-height:40px;padding:0 12px;border-radius:11px;background:#f4f9f5;border:1px solid #dcefe0;margin:0 0 12px}
+  .sc .dot{width:10px;height:10px;border-radius:50%;background:var(--green);position:relative;flex:0 0 10px}
+  .sc .dot::after{content:"";position:absolute;inset:-5px;border-radius:50%;background:inherit;opacity:.35;animation:izpulse 1.8s ease-out infinite}
+  @keyframes izpulse{0%{transform:scale(.6);opacity:.45}100%{transform:scale(1.6);opacity:0}}
+  .sc .status .st{font-size:13.5px;font-weight:700;color:#1c7a3e;flex:1}
+  .sc .tempo{font-size:12.5px;font-weight:600;color:#1c7a3e;font-variant-numeric:tabular-nums}
+  .sc .txt{font-size:12.5px;line-height:18px;color:var(--ink2);margin:0 0 12px}
+  .sc .tec{display:flex;align-items:center;gap:10px;border:1px solid var(--border);border-radius:11px;padding:9px 10px;margin:0 0 14px}
+  .sc .av{width:32px;height:32px;border-radius:50%;background:linear-gradient(180deg,#1461a0,#0f4c81);color:#fff;display:grid;place-items:center;font-size:12px;font-weight:800;flex:0 0 32px}
+  .sc .av{background:#e8f1f8}
+  .sc .avsym{width:20px;height:20px}
+  .sc .tec .n{font-size:13px;font-weight:700;color:var(--navy);margin:0}
+  .sc .tec .s{font-size:11.5px;color:var(--ink2);margin:1px 0 0}
+  .sc .acoes{display:flex;gap:8px}
+  .sc .b{flex:1;display:inline-flex;align-items:center;justify-content:center;gap:7px;height:38px;border-radius:10px;font:700 13px var(--wfont);cursor:pointer;white-space:nowrap;position:relative}
+  .sc .b.sec{background:#fff;border:1px solid var(--border);color:var(--navy)}
+  .sc .b.sec:hover{background:#eef6fc;border-color:rgba(15,76,129,.35)}
+  .sc .b.perigo{border:0;color:#fff;background:linear-gradient(180deg,#ec5a5f,#d93d43);box-shadow:0 8px 18px rgba(217,61,67,.28)}
+  .sc .b.perigo:hover{background:linear-gradient(180deg,#ef6a6e,#de474d)}
+  .sc .b.ok{border:0;color:#fff;background:linear-gradient(180deg,#1fae55,#16a34a);box-shadow:0 8px 18px rgba(22,163,74,.26)}
+  .sc .badge{position:absolute;top:-6px;right:-6px;min-width:18px;height:18px;padding:0 5px;border-radius:999px;background:var(--red);color:#fff;font-size:11px;font-weight:800;display:grid;place-items:center}
+  .sc .voz{display:flex;gap:10px;align-items:center;background:#eff8fc;border:1px solid #cde9f5;border-radius:11px;padding:10px 12px;margin:0 0 12px}
+  .sc .voz .ic{width:32px;height:32px;border-radius:50%;background:#2aa8d8;color:#fff;display:grid;place-items:center;flex:0 0 32px;animation:izring 1.2s ease-in-out infinite}
+  @keyframes izring{0%,100%{transform:rotate(0)}20%{transform:rotate(-12deg)}40%{transform:rotate(10deg)}60%{transform:rotate(-6deg)}}
+  .sc .voz p{margin:0;font-size:12.5px;line-height:17px;color:#0e6b93;font-weight:600}
+  .sc .chat{border:1px solid var(--border);border-radius:11px;margin:0 0 12px;overflow:hidden}
+  .sc .msgs{max-height:170px;overflow-y:auto;padding:10px;display:flex;flex-direction:column;gap:8px;background:#fafcfe}
+  .sc .m{max-width:82%;font-size:12.5px;line-height:17px;padding:7px 10px;border-radius:12px}
+  .sc .m small{display:block;font-size:10.5px;opacity:.7;margin-top:2px}
+  .sc .m.dele{align-self:flex-start;background:#e8f1f8;color:#0b3a63;border-bottom-left-radius:4px}
+  .sc .m.meu{align-self:flex-end;background:#0f4c81;color:#fff;border-bottom-right-radius:4px}
+  .sc .escreve{display:flex;gap:6px;padding:8px;border-top:1px solid var(--border);background:#fff}
+  .sc .escreve span{flex:1;height:34px;border:1px solid var(--border);border-radius:9px;padding:0 10px;display:flex;align-items:center;font-size:12.5px;color:#94a3b8}
+  .sc .escreve i{width:34px;height:34px;border-radius:9px;background:#0f4c81;color:#fff;display:grid;place-items:center}
+  .sc .veu{position:absolute;inset:0;background:rgba(6,17,29,.55);backdrop-filter:blur(2px);display:flex;align-items:center;justify-content:center;padding:14px}
+  .sc .pergunta{background:#fff;border-radius:14px;padding:18px 16px 14px;text-align:center;box-shadow:0 18px 40px rgba(0,0,0,.4);width:100%}
+  .sc .pergunta .ic{width:42px;height:42px;border-radius:50%;margin:0 auto 10px;background:#fdecec;color:#d93d43;display:grid;place-items:center}
+  .sc .pergunta h3{margin:0 0 4px;font-size:15px;font-weight:800;color:var(--navy)}
+  .sc .pergunta p{margin:0 0 14px;font-size:12.5px;line-height:17px;color:var(--ink2)}
+  .pilula{display:inline-flex;align-items:center;gap:10px;height:42px;padding:0 8px 0 14px;border-radius:999px;background:#fff;font-family:var(--wfont);
+    box-shadow:0 0 0 1px rgba(15,23,42,.14),0 14px 30px rgba(6,17,29,.40);cursor:pointer;user-select:none}
+  .pilula .sym{width:16px;height:16px}
+  .pilula .st{font-size:13px;font-weight:700;color:#1c7a3e}
+  .pilula .tempo{font-size:12.5px;font-weight:600;color:#1c7a3e;font-variant-numeric:tabular-nums}
+  .pilula .ab{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;color:var(--ink2);background:#f1f5f9}
+  .pilula .dot{width:9px;height:9px;border-radius:50%;background:var(--green);position:relative}
+  .pilula .dot::after{content:"";position:absolute;inset:-5px;border-radius:50%;background:inherit;opacity:.35;animation:izpulse 1.8s ease-out infinite}
+
+  /* ─────────── a janela do IZIDESK (a mesma da amostra aprovada) ─────────── */
+  .winstage{display:flex;justify-content:center;padding:28px 16px;border-radius:16px;background:radial-gradient(900px 500px at 30% 0%,#dfe9f3 0%,#c9d8e8 100%)}
+{{WINCSS}}
+  .win .ins .botoes{display:flex;gap:8px;margin-top:16px}
+  .win .ins .botoes span{flex:1;display:inline-flex;align-items:center;justify-content:center;height:38px;border-radius:10px;font:700 13px var(--wfont);white-space:nowrap}
+  .win .ins .botoes .sec{border:1px solid var(--border);background:#fff;color:var(--navy)}
+  .win .ins .botoes .perigo{background:linear-gradient(180deg,#ec5a5f,#d93d43);color:#fff;box-shadow:0 8px 18px rgba(217,61,67,.28)}
+  .win .ins .alerta{width:52px;height:52px;margin:0 auto 12px;border-radius:50%;background:#fdecec;color:#d93d43;display:grid;place-items:center}
+
+  /* ─────────── o Operador (cores da fundação da Plataforma, tema claro) ─────────── */
+  .op{--chao:#f1f5fa; --surf:#ffffff; --surf2:#f7f9fc; --linha:rgba(30,62,102,.12); --linha2:rgba(30,62,102,.22);
+    --texto:#0b1b33; --texto2:#33476a; --apagado:#55688a; --ciano:#0e7490; --ruim:#be1b1b; --ruim-suave:rgba(208,31,31,.08);
+    width:100%;min-width:480px;height:430px;border-radius:16px;overflow:hidden;position:relative;background:var(--chao);font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif}
+  .op .cab{height:48px;background:var(--surf);border-bottom:1px solid var(--linha);display:flex;align-items:center;justify-content:center;gap:10px;color:var(--texto);font-weight:800}
+  .op .cab .bra{width:24px;height:24px;color:var(--texto)}
+  .op .abas{height:36px;background:var(--surf2);border-bottom:1px solid var(--linha);display:flex;align-items:flex-end;padding:0 12px}
+  .op .aba{height:30px;padding:0 12px;display:flex;align-items:center;gap:8px;background:var(--surf);border:1px solid var(--linha);border-bottom:2px solid var(--ciano);border-radius:10px 10px 0 0;font-size:12.5px;font-weight:600;color:var(--texto)}
+  .op .aba i{width:7px;height:7px;border-radius:50%;background:#047857}
+  .op .tela{position:absolute;inset:84px 0 0 0;background:#11283c}
+  .op .veu{position:absolute;inset:0;background:rgba(11,27,51,.45);display:flex;align-items:center;justify-content:center}
+  .op .dlg{width:440px;background:var(--surf);border-radius:16px;border:1px solid var(--linha);box-shadow:0 24px 60px rgba(11,27,51,.35);padding:22px 22px 18px}
+  .op .dlg .topo{display:flex;gap:12px;align-items:flex-start}
+  .op .dlg .ic{width:40px;height:40px;border-radius:12px;background:var(--ruim-suave);color:var(--ruim);display:grid;place-items:center;flex:0 0 40px}
+  .op .dlg h3{margin:2px 0 4px;font-size:17px;font-weight:800;color:var(--texto)}
+  .op .dlg p{margin:0;font-size:13.4px;line-height:19px;color:var(--texto2)}
+  .op .dlg .botoes{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}
+  .op .dlg .botoes span{height:38px;padding:0 18px;border-radius:10px;display:inline-flex;align-items:center;font-size:13.4px;font-weight:700}
+  .op .dlg .botoes .sec{border:1px solid var(--linha2);color:var(--texto2);background:var(--surf)}
+  .op .dlg .botoes .perigo{background:var(--ruim);color:#fff}
+  .hoje{font-size:12px;color:var(--muted);margin:8px 0 0}
+  .alerta svg,.sc .pergunta .ic svg{width:22px;height:22px}
+  .win .seal .ic svg,.op .dlg .ic svg{width:20px;height:20px}
+  .op .cab .bra svg{width:24px;height:24px;display:block}
+  .win .winbtns svg,.win .copybtn svg,.win .lnk svg,.win .btn-install svg{width:15px;height:15px}
+</style>
+
+<div class="page">
+  <p class="eyebrow">IZIDESK Cliente · amostra v1 · para aprovação</p>
+  <h1>Suporte conectado</h1>
+  <p class="lead">Hoje, quando o técnico conecta, a pessoa atendida não vê nada e não consegue encerrar: a janela que o
+    motor mostraria durante a sessão está escondida. A proposta é um cartão pequeno do IZIDESK, no canto da tela, que
+    aparece sozinho quando o suporte conecta e some quando termina. Vale no Cliente portátil e no instalado.</p>
+
+  <section>
+    <h2>1. O que a pessoa atendida vê</h2>
+    <div class="chips" role="group" aria-label="Estado do cartão">
+      <button class="chip" data-estado="auto" aria-pressed="true">Ao conectar (recolhe em 10 s)</button>
+      <button class="chip" data-estado="conectado" aria-pressed="false">Aberto</button>
+      <button class="chip" data-estado="recolhido" aria-pressed="false">Recolhido</button>
+      <button class="chip" data-estado="chat" aria-pressed="false">Mensagem do técnico</button>
+      <button class="chip" data-estado="voz" aria-pressed="false">Chamada de voz</button>
+      <button class="chip" data-estado="encerrar" aria-pressed="false">Encerrar?</button>
+    </div>
+    <div class="row">
+      <div class="scroller">
+        <div class="desk prod" aria-label="Área de trabalho do computador atendido, com o cartão do IZIDESK no canto">
+          <div class="icons"><span></span><span></span><span></span><span></span></div>
+          <div class="slot" id="slot"></div>
+          <div class="taskbar"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+          <div class="clock">14:12<br>01/12/2026</div>
+        </div>
+      </div>
+      <div class="explica">
+        <p><b>Quando aparece:</b> no momento em que o técnico conecta, no canto inferior direito, sempre por cima das
+          outras janelas. Some sozinho quando o último atendimento termina.</p>
+        <p><b>Recolhe sozinho:</b> fica aberto por 10 segundos e vira a pílula, para não cobrir o canto da tela em que
+          o técnico trabalha. Volta a abrir sozinho com mensagem nova ou pedido de voz. Se a pessoa abrir pela pílula,
+          fica aberto até ela recolher.</p>
+        <ul>
+          <li><b>Encerrar suporte</b> pede confirmação e derruba a conexão na hora.</li>
+          <li><b>Recolher</b> (o traço no topo) deixa só a pílula verde com o tempo; um clique abre de novo.</li>
+          <li><b>Mensagens</b> abre a conversa com o técnico. Mensagem nova abre o cartão e mostra o contador.</li>
+          <li><b>Chamada de voz:</b> o pedido do técnico aparece no cartão, com Atender e Recusar. Hoje ele nunca
+            chega à pessoa.</li>
+          <li>O nome é o que o Operador envia: nesta versão, <b>Suporte IZITECH</b>. Quando o Operador entrar com o login da Plataforma, passa a ser o nome do técnico.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>2. Fechar o IZIDESK durante o suporte</h2>
+    <div class="row">
+      <div class="winstage prod">
+        <div class="win portable">
+          <div class="titlebar">
+            <div class="brand"><span class="sym"></span><span class="wm">IZIDESK</span></div>
+            <div class="winbtns"><span>{{IC_minus}}</span><span>{{IC_x}}</span></div>
+          </div>
+          <div class="body">
+            <span class="bodylogo"></span>
+            <h2 class="h2">Permitir controle remoto</h2>
+            <p class="sub">Passe a ID abaixo ao seu suporte para que ele controle esta área de trabalho.</p>
+            <div class="idcard"><p class="lab">Sua ID</p><div class="idrow"><span class="idval">269 412 961</span><span class="copybtn">{{IC_copy}}<span>Copiar</span></span></div></div>
+            <div class="seal"><span class="ic">{{IC_shield-check}}</span><div><p class="t1">Conexão Autenticada por Token</p><p class="t2">Você não precisa informar nenhuma senha.</p></div></div>
+            <div class="status ok"><span class="dot"></span><span class="st">Suporte Conectado</span></div>
+            <div class="foot"><div class="left"><span class="lnk">{{IC_external-link}}dashboard.izitech.net.br</span><span class="ver">v2.0</span></div><span class="btn-install">{{IC_download}}Instalar</span></div>
+          </div>
+          <div class="ins-back show">
+            <div class="ins">
+              <div class="alerta">{{IC_triangle-alert}}</div>
+              <h3>O suporte está conectado</h3>
+              <p class="desc">Se fechar o IZIDESK agora, o atendimento é encerrado e o técnico deixa de ver este computador.</p>
+              <div class="botoes"><span class="sec">Cancelar</span><span class="perigo">Encerrar e fechar</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="explica">
+        <p>Hoje, o X da janela do IZIDESK portátil fecha o programa e derruba o atendimento <b>sem perguntar</b>.</p>
+        <ul>
+          <li>Com suporte conectado, o X pergunta antes.</li>
+          <li>Sem suporte conectado, o X fecha como hoje.</li>
+          <li>No IZIDESK instalado, fechar a janela não derruba nada: o serviço continua. Para encerrar, a pessoa usa
+            o cartão.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>3. No Operador: encerrar o atendimento</h2>
+    <div class="row">
+      <div class="scroller">
+        <div class="op" aria-label="Janela do Operador com a pergunta Encerrar o atendimento">
+          <div class="cab"><span class="bra">{{BRASAO}}</span>IZIDESK</div>
+          <div class="abas"><span class="aba"><i></i>not-thais-ivan</span></div>
+          <div class="tela"></div>
+          <div class="veu">
+            <div class="dlg">
+              <div class="topo"><span class="ic">{{IC_power}}</span>
+                <div><h3>Encerrar o atendimento</h3><p>A tela de not-thais-ivan fecha, e a Estação deixa de ser controlada.</p></div>
+              </div>
+              <div class="botoes"><span class="sec">Cancelar</span><span class="perigo">Encerrar</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="explica">
+        <p>A pergunta que o X da aba faz no Operador ganha o padrão do Console: as cores da fundação, o canto
+          arredondado, o ícone e o botão vermelho para a ação que derruba o atendimento.</p>
+        <p class="hoje">Hoje ela aparece com o visual do motor (botão azul de sistema).</p>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>O que muda e o que fica</h2>
+    <div class="cols">
+      <div>
+        <h3>Muda</h3>
+        <ul>
+          <li>A janela de atendimento do motor, hoje escondida, dá lugar a este cartão.</li>
+          <li>O X da janela do Cliente pergunta antes de derrubar um atendimento.</li>
+          <li>A pergunta do Operador ganha o padrão do Console.</li>
+        </ul>
+      </div>
+      <div>
+        <h3>Fica igual</h3>
+        <ul>
+          <li>A janela principal do Cliente (a da ID), aprovada em 30/11.</li>
+          <li>O acesso sem senha, autenticado pela Plataforma.</li>
+          <li>O que o técnico pode fazer na sessão, menos o que foi desligado nesta rodada (câmera, terminal, túnel,
+            impressora remota e modo privacidade).</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+  <p class="note">Mais de um técnico conectado ao mesmo tempo: o cartão lista cada um, com o próprio Encerrar.
+    Transferência de arquivos em andamento aparece numa linha do cartão ("Recebendo arquivos do técnico…").</p>
+</div>
+
+<template id="t-conectado">
+  <div class="sc">
+    <div class="hd"><span class="sym"></span><span class="wm">IZIDESK</span><span class="wbtn" data-ir="recolhido" title="Recolher">{{IC_minus}}</span></div>
+    <div class="bd">
+      <div class="status"><span class="dot"></span><span class="st">Suporte conectado</span><span class="tempo" data-tempo>12:47</span></div>
+      <p class="txt">O técnico da IZITECH está vendo e controlando este computador.</p>
+      <div class="tec"><span class="av"><span class="sym avsym"></span></span><div><p class="n">Suporte IZITECH</p><p class="s">Técnico · IZIDESK Operador</p></div></div>
+      <div class="acoes"><span class="b sec" data-ir="chat">{{IC_message-square}}Mensagens</span><span class="b perigo" data-ir="encerrar">{{IC_power}}Encerrar suporte</span></div>
+    </div>
+  </div>
+</template>
+<template id="t-recolhido">
+  <div class="pilula" data-ir="conectado" title="Abrir"><span class="dot"></span><span class="st">Suporte conectado</span><span class="tempo" data-tempo>12:47</span><span class="ab">{{IC_chevron-up}}</span></div>
+</template>
+<template id="t-chat">
+  <div class="sc">
+    <div class="hd"><span class="sym"></span><span class="wm">IZIDESK</span><span class="wbtn" data-ir="recolhido" title="Recolher">{{IC_minus}}</span></div>
+    <div class="bd">
+      <div class="status"><span class="dot"></span><span class="st">Suporte conectado</span><span class="tempo" data-tempo>12:47</span></div>
+      <div class="chat">
+        <div class="msgs">
+          <div class="m dele">Olá! Vou instalar a impressora agora, pode deixar o computador comigo.<small>Suporte IZITECH · 14:10</small></div>
+          <div class="m meu">Combinado, obrigada!<small>Você · 14:11</small></div>
+          <div class="m dele">Pronto. Pode imprimir um teste?<small>Suporte IZITECH · 14:12</small></div>
+        </div>
+        <div class="escreve"><span>Escreva uma mensagem…</span><i>{{IC_send-horizontal}}</i></div>
+      </div>
+      <div class="acoes"><span class="b sec" data-ir="conectado">{{IC_chevron-down}}Fechar conversa</span><span class="b perigo" data-ir="encerrar">{{IC_power}}Encerrar suporte</span></div>
+    </div>
+  </div>
+</template>
+<template id="t-voz">
+  <div class="sc">
+    <div class="hd"><span class="sym"></span><span class="wm">IZIDESK</span><span class="wbtn" data-ir="recolhido" title="Recolher">{{IC_minus}}</span></div>
+    <div class="bd">
+      <div class="status"><span class="dot"></span><span class="st">Suporte conectado</span><span class="tempo" data-tempo>12:47</span></div>
+      <div class="voz"><span class="ic">{{IC_phone}}</span><p>O técnico quer falar com você por voz.</p></div>
+      <div class="acoes"><span class="b sec" data-ir="conectado">{{IC_phone-off}}Recusar</span><span class="b ok" data-ir="conectado">{{IC_phone}}Atender</span></div>
+    </div>
+  </div>
+</template>
+<template id="t-encerrar">
+  <div class="sc">
+    <div class="hd"><span class="sym"></span><span class="wm">IZIDESK</span><span class="wbtn">{{IC_minus}}</span></div>
+    <div class="bd">
+      <div class="status"><span class="dot"></span><span class="st">Suporte conectado</span><span class="tempo" data-tempo>12:47</span></div>
+      <p class="txt">O técnico da IZITECH está vendo e controlando este computador.</p>
+      <div class="tec"><span class="av"><span class="sym avsym"></span></span><div><p class="n">Suporte IZITECH</p><p class="s">Técnico · IZIDESK Operador</p></div></div>
+      <div class="acoes"><span class="b sec">{{IC_message-square}}Mensagens</span><span class="b perigo">{{IC_power}}Encerrar suporte</span></div>
+    </div>
+    <div class="veu"><div class="pergunta">
+      <div class="ic">{{IC_power}}</div>
+      <h3>Encerrar o suporte?</h3>
+      <p>O técnico deixa de ver e controlar este computador.</p>
+      <div class="acoes"><span class="b sec" data-ir="conectado">Continuar</span><span class="b perigo" data-ir="conectado">Encerrar</span></div>
+    </div></div>
+  </div>
+</template>
+
+<script>
+  (function () {
+    var slot = document.getElementById('slot');
+    var chips = document.querySelectorAll('.chip');
+    var inicio = Date.now() - (12 * 60 + 47) * 1000;
+    function tempo() {
+      var s = Math.floor((Date.now() - inicio) / 1000);
+      var m = Math.floor(s / 60), r = s % 60;
+      return (m < 10 ? '0' : '') + m + ':' + (r < 10 ? '0' : '') + r;
+    }
+    function pinta() { slot.querySelectorAll('[data-tempo]').forEach(function (e) { e.textContent = tempo(); }); }
+    var recolhe = null;
+    function mostra(estado) {
+      clearTimeout(recolhe);
+      var modelo = estado === 'auto' ? 'conectado' : estado;
+      var t = document.getElementById('t-' + modelo);
+      if (!t) return;
+      slot.innerHTML = '';
+      slot.appendChild(t.content.cloneNode(true));
+      chips.forEach(function (c) { c.setAttribute('aria-pressed', c.dataset.estado === estado ? 'true' : 'false'); });
+      pinta();
+      if (estado === 'auto') recolhe = setTimeout(function () { mostra('recolhido'); }, 10000);
+    }
+    chips.forEach(function (c) { c.addEventListener('click', function () { mostra(c.dataset.estado); }); });
+    slot.addEventListener('click', function (ev) {
+      var alvo = ev.target.closest('[data-ir]');
+      if (alvo) mostra(alvo.dataset.ir);
+    });
+    mostra('auto');
+    setInterval(pinta, 1000);
+  })();
+</script>

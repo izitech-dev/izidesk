@@ -48,11 +48,10 @@ fn initialize(app_dir: &str, custom_client_config: &str) {
         *config::APP_DIR.write().unwrap() = app_dir.to_owned();
     }
     // core_main's load_custom_client does not work for flutter since it is only applied to its load_library in main.c
-    if custom_client_config.is_empty() {
-        crate::load_custom_client();
-    } else {
-        crate::read_custom_client(custom_client_config);
-    }
+    // IZIDESK: a configuração é só a embutida; um texto de personalização do motor original
+    // (assinado por eles) não pode sobrescrever a do IZIDESK.
+    let _ = custom_client_config;
+    crate::load_custom_client();
     #[cfg(target_os = "android")]
     {
         // flexi_logger can't work when android_logger initialized.
@@ -2774,6 +2773,19 @@ pub fn main_get_common(key: String) -> String {
             return crate::izidesk::controlled_session_count().to_string();
             #[cfg(not(windows))]
             return "0".to_owned();
+        }
+        if key == "izidesk-copia" {
+            return crate::izidesk::modo_da_copia();
+        }
+        #[cfg(windows)]
+        {
+            if key == "izidesk-servico" {
+                return crate::izidesk::situacao_do_servico().to_owned();
+            }
+            if key == "izidesk-reparar-servico" {
+                crate::izidesk::reparar_servico();
+                return "ok".to_owned();
+            }
         }
         // IZIDESK Operador: o acesso de uma Estação e quem está on-line, pedidos à Plataforma.
         #[cfg(windows)]

@@ -186,19 +186,12 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
       return;
     }
     final nome = izideskNomesDasSessoes[chave] ?? chave;
-    final confirmou = await gFFI.dialogManager.show<bool>((setState, close, context) {
-      return CustomAlertDialog(
-        title: const Text('Encerrar o atendimento'),
-        content: Text('A tela de $nome fecha, e a Estação deixa de ser controlada.'),
-        actions: [
-          dialogButton('Cancelar', onPressed: close, isOutline: true),
-          dialogButton('Encerrar', onPressed: () => close(true)),
-        ],
-        onSubmit: () => close(true),
-        onCancel: close,
-      );
-    });
-    if (confirmou != true) return;
+    final confirmou = await izideskPergunta(
+      titulo: 'Encerrar o atendimento',
+      texto: 'A tela de $nome fecha, e a Estação deixa de ser controlada.',
+      confirmar: 'Encerrar',
+    );
+    if (!confirmou) return;
     if (await desktopTryShowTabAuditDialogCloseCancelled(
       id: chave,
       tabController: tabController,
@@ -218,22 +211,14 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
     }
   }
 
-  Future<bool> _izideskConfirmaFecharJanela(int sessoes) async {
-    final res = await gFFI.dialogManager.show<bool>((setState, close, context) {
-      return CustomAlertDialog(
-        title: const Text('Fechar o IZIDESK Operador'),
-        content: Text(sessoes == 1
-            ? 'O atendimento aberto vai cair.'
-            : 'Os $sessoes atendimentos abertos vão cair.'),
-        actions: [
-          dialogButton('Cancelar', onPressed: close, isOutline: true),
-          dialogButton('Fechar', onPressed: () => close(true)),
-        ],
-        onSubmit: () => close(true),
-        onCancel: close,
-      );
-    });
-    return res == true;
+  Future<bool> _izideskConfirmaFecharJanela(int sessoes) {
+    return izideskPergunta(
+      titulo: 'Fechar o IZIDESK Operador',
+      texto: sessoes == 1
+          ? 'O atendimento aberto vai cair.'
+          : 'Os $sessoes atendimentos abertos vão cair.',
+      confirmar: 'Fechar',
+    );
   }
 
   @override

@@ -6,6 +6,7 @@ import 'package:draggable_float_widget/draggable_float_widget.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
+import 'package:flutter_hbb/desktop/pages/izidesk_cartao_suporte.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/desktop/widgets/windows_cm_window_position.dart';
 import 'package:flutter_hbb/mobile/pages/home_page.dart';
@@ -280,6 +281,14 @@ class ChatModel with ChangeNotifier {
   }
 
   showChatPage(MessageKey key) async {
+    // IZIDESK Cliente: a conversa abre dentro do cartão "Suporte conectado".
+    if (isDesktop && isConnManager && izideskCliente) {
+      if (gFFI.chatModel.currentKey != key) {
+        gFFI.chatModel.changeCurrentKey(key);
+      }
+      izideskCartaoMensagemNova.value++;
+      return;
+    }
     if (isDesktop) {
       if (isConnManager) {
         if (!_isShowCMSidePage) {
@@ -440,7 +449,9 @@ class ChatModel with ChangeNotifier {
         return;
       }
       if (isDesktop) {
-        windowOnTop(null);
+        // IZIDESK Cliente: o cartão já fica por cima e abre a conversa sem tomar o foco (o
+        // técnico pode estar digitando no computador atendido).
+        if (!izideskCliente) windowOnTop(null);
         // disable auto jumpTo other tab when hasFocus, and mark unread message
         final currentSelectedTab =
             session.serverModel.tabController.state.value.selectedTabInfo;

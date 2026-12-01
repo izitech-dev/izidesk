@@ -2509,13 +2509,21 @@ pub fn rustdesk_interval(i: Interval) -> ThrottledInterval {
 /// IZIDESK: configuração embutida da edição, definida na compilação pela variável
 /// IZIDESK_EDITION ("cliente", o padrão, ou "operador").
 ///
-/// Edição Cliente: janela só de recebimento (suporte rápido), sem senha na tela.
-/// A conexão só é aceita com a senha permanente do aparelho, que a Plataforma
-/// guarda; a janela de "quem está conectado" do motor fica escondida.
+/// As duas edições falam português do Brasil, qualquer que seja o idioma do Windows.
 ///
-/// Edição Operador: só conecta para fora. O computador de quem atende não recebe
-/// conexão por este programa.
+/// Edição Cliente: janela só de recebimento (suporte rápido), sem senha na tela. A conexão só
+/// é aceita com a senha permanente do aparelho, que a Plataforma guarda. Quem está sendo
+/// atendido vê o cartão "Suporte conectado" (a janela de atendimento do motor, redesenhada) e
+/// pode encerrar. O Cliente não tem "Parar serviço" e não libera câmera, terminal, túnel,
+/// impressora remota nem modo privacidade.
+///
+/// Edição Operador: só conecta para fora. O computador de quem atende não recebe conexão por
+/// este programa. O nome que ele mostra a quem é atendido é "Suporte IZITECH".
 fn load_izidesk_edition() {
+    config::OVERWRITE_LOCAL_SETTINGS
+        .write()
+        .unwrap()
+        .insert("lang".to_owned(), "pt-br".to_owned());
     if option_env!("IZIDESK_EDITION").unwrap_or("cliente") == "operador" {
         config::HARD_SETTINGS
             .write()
@@ -2529,43 +2537,42 @@ fn load_izidesk_edition() {
             .write()
             .unwrap()
             .insert("view_style".to_owned(), "adaptive".to_owned());
+        // O nome que o cartão "Suporte conectado" mostra na Estação.
+        config::BUILTIN_SETTINGS
+            .write()
+            .unwrap()
+            .insert(keys::OPTION_DISPLAY_NAME.to_owned(), "Suporte IZITECH".to_owned());
         return;
     }
     config::HARD_SETTINGS
         .write()
         .unwrap()
         .insert("conn-type".to_owned(), "incoming".to_owned());
+    // Sem "Parar serviço" na bandeja: um clique deixava o Cliente fora do ar para sempre.
+    config::BUILTIN_SETTINGS
+        .write()
+        .unwrap()
+        .insert(keys::OPTION_HIDE_STOP_SERVICE.to_owned(), "Y".to_owned());
     let mut overwrite = config::OVERWRITE_SETTINGS.write().unwrap();
     for (k, v) in [
         ("approve-mode", "password"),
         ("verification-method", "use-permanent-password"),
-        ("allow-hide-cm", "Y"),
+        // A marca de serviço parado nunca vale no Cliente (nem a que ficou num arquivo antigo).
+        ("stop-service", "N"),
+        (keys::OPTION_ENABLE_CAMERA, "N"),
+        (keys::OPTION_ENABLE_TERMINAL, "N"),
+        (keys::OPTION_ENABLE_TUNNEL, "N"),
+        (keys::OPTION_ENABLE_REMOTE_PRINTER, "N"),
+        (keys::OPTION_ENABLE_PRIVACY_MODE, "N"),
     ] {
         overwrite.insert(k.to_owned(), v.to_owned());
     }
 }
 
+/// IZIDESK: o arquivo custom.txt (personalização do motor original, assinada por eles) não é
+/// lido; a configuração do IZIDESK é só a embutida acima.
 pub fn load_custom_client() {
     load_izidesk_edition();
-    #[cfg(debug_assertions)]
-    if let Ok(data) = std::fs::read_to_string("./custom.txt") {
-        read_custom_client(data.trim());
-        return;
-    }
-    let Some(path) = std::env::current_exe().map_or(None, |x| x.parent().map(|x| x.to_path_buf()))
-    else {
-        return;
-    };
-    #[cfg(target_os = "macos")]
-    let path = path.join("../Resources");
-    let path = path.join("custom.txt");
-    if path.is_file() {
-        let Ok(data) = std::fs::read_to_string(&path) else {
-            log::error!("Failed to read custom client config");
-            return;
-        };
-        read_custom_client(&data.trim());
-    }
 }
 
 fn read_custom_client_advanced_settings(

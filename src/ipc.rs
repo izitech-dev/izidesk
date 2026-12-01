@@ -704,6 +704,14 @@ pub(crate) async fn start_with_listener(postfix: &str, mut incoming: Incoming) {
     }
 }
 
+/// IZIDESK: este processo criou a comunicação interna principal (é ele quem atende as conexões).
+static IZIDESK_IPC_PRINCIPAL: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub fn izidesk_ipc_principal_ligado() -> bool {
+    IZIDESK_IPC_PRINCIPAL.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 pub async fn new_listener(postfix: &str) -> ResultType<Incoming> {
     let path = Config::ipc_path(postfix);
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -747,6 +755,9 @@ pub async fn new_listener(postfix: &str) -> ResultType<Incoming> {
     };
     match endpoint.incoming() {
         Ok(incoming) => {
+            if postfix.is_empty() {
+                IZIDESK_IPC_PRINCIPAL.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
             if postfix == crate::POSTFIX_SERVICE {
                 log::info!("Started protected ipc service server: postfix={}", postfix);
             } else {
@@ -1202,10 +1213,11 @@ async fn handle(data: Data, stream: &mut Connection) {
         }
         #[cfg(windows)]
         Data::ControlledSessionCount(_) => {
+            // IZIDESK: só as sessões autenticadas contam ("Suporte Conectado", bandeja).
             allow_err!(
                 stream
                     .send(&Data::ControlledSessionCount(
-                        crate::Connection::alive_conns().len()
+                        crate::Connection::authed_conn_count()
                     ))
                     .await
             );

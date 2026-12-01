@@ -3995,6 +3995,12 @@ impl Connection {
                     #[cfg(feature = "flutter")]
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     Some(misc::Union::SwitchSidesRequest(s)) => {
+                        // IZIDESK Cliente: só recebe conexões; trocar de lado derrubaria o
+                        // atendimento e tentaria conectar para fora. O pedido é ignorado.
+                        if hbb_common::config::is_incoming_only() {
+                            log::warn!("IZIDESK: pedido de trocar de lado ignorado (só recebe)");
+                            return true;
+                        }
                         if let Ok(uuid) = uuid::Uuid::from_slice(&s.uuid.to_vec()[..]) {
                             if crate::server::insert_pending_switch_sides_uuid(
                                 self.lr.my_id.clone(),
@@ -5669,6 +5675,11 @@ impl Connection {
 
     pub fn alive_conns() -> Vec<i32> {
         ALIVE_CONNS.lock().unwrap().clone()
+    }
+
+    /// IZIDESK: quantas conexões já passaram da autenticação (as outras só bateram à porta).
+    pub fn authed_conn_count() -> usize {
+        AUTHED_CONNS.lock().unwrap().len()
     }
 
     #[cfg(windows)]
