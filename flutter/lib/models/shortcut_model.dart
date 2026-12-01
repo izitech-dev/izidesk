@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 
 import '../common.dart';
+import '../common/izidesk_operador_visual.dart' show izideskOperador;
 import '../common/shared_state.dart' show PrivacyModeState;
 import '../common/widgets/dialog.dart'
     show desktopTryShowTabAuditDialogCloseCancelled;
@@ -336,7 +337,9 @@ void registerSessionShortcutActions(
   }
 
   void openDisplay(int display, PeerInfo pi, {bool updateCursorPos = true}) {
+    // IZIDESK Operador: a tela escolhida abre dentro da aba (janela por monitor desligada).
     if (isDesktop &&
+        !izideskOperador &&
         pi.isSupportMultiDisplay &&
         bind.sessionGetDisplaysAsIndividualWindows(sessionId: sessionId) ==
             'Y') {

@@ -21,8 +21,8 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:get/get.dart';
 import 'package:window_manager/window_manager.dart';
 
-const double _kAlturaDoCabecalho = 64;
-const double _kAlturaDasAbas = 46;
+const double _kAlturaDoCabecalho = kIzideskAlturaDoCabecalho;
+const double _kAlturaDasAbas = kIzideskAlturaDasAbas;
 
 /// O cabeçalho e as abas, na escala de exibição. Some em tela cheia.
 class IzideskMoldura extends StatelessWidget {
@@ -356,6 +356,8 @@ class _Abas extends StatelessWidget {
                 ),
               ),
             ),
+            if (selecionada >= 0 && selecionada < abas.length)
+              _DicaDoMouseRelativo(chave: abas[selecionada].key),
             Padding(
               padding: const EdgeInsets.only(bottom: 3),
               child: Tooltip(
@@ -453,9 +455,21 @@ class _AbaState extends State<_Aba> {
   Widget build(BuildContext context) {
     final c = IzCores.of(context);
     final pagina = widget.aba.page;
-    final Widget ponto = pagina is RemotePage
-        ? Obx(() => _ponto(c, conectado: pagina.ffi.ffiModel.pi.isSet.isTrue, sessao: true))
-        : _ponto(c, conectado: false, sessao: false);
+    final chave = widget.aba.key;
+    // A sessão está conectada quando o motor informou o tipo da conexão (segura, direta). Lê o
+    // estado compartilhado da aba, e não a página: ela pode ainda não ter montado. (O Obx só
+    // entra com o estado registrado: um Obx sem nada para observar vira o retângulo cinza.)
+    final Widget ponto;
+    if (pagina is! RemotePage) {
+      ponto = _ponto(c, conectado: false, sessao: false);
+    } else if (Get.isRegistered<ConnectionType>(tag: ConnectionTypeState.tag(chave))) {
+      final tipo = ConnectionTypeState.find(chave);
+      ponto = Obx(() => _ponto(c, conectado: tipo.isValid(), sessao: true));
+    } else {
+      ponto = _ponto(c, conectado: false, sessao: true);
+    }
+    final temContador = pagina is RemotePage &&
+        Get.isRegistered<RxInt>(tag: UnreadChatCountState.tag(chave));
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _sobre = true),
@@ -492,6 +506,10 @@ class _AbaState extends State<_Aba> {
                       w: FontWeight.w600, ls: -0.15),
                 ),
               ),
+              // Mensagens do chat ainda não lidas nesta sessão.
+              if (temContador)
+                unreadMessageCountBuilder(UnreadChatCountState.find(chave))
+                    .marginOnly(left: 6),
               if (widget.podeFechar) ...[
                 const SizedBox(width: 6),
                 Tooltip(
@@ -517,6 +535,45 @@ class _AbaState extends State<_Aba> {
         ),
       ),
     );
+  }
+}
+
+/// Com o mouse relativo ligado (jogos, programas 3D), o ponteiro fica preso na tela da Estação.
+/// A dica de como soltar, que morava na barra de abas do motor, fica no fim da fileira de abas.
+class _DicaDoMouseRelativo extends StatelessWidget {
+  final String chave;
+  const _DicaDoMouseRelativo({Key? key, required this.chave}) : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    if (izideskEhNovaConexao(chave)) return const SizedBox.shrink();
+    final c = IzCores.of(context);
+    return Obx(() {
+      if (stateGlobal.relativeMouseModeState[chave] != true) {
+        return const SizedBox.shrink();
+      }
+      return Container(
+        margin: const EdgeInsets.only(left: 8, right: 6, bottom: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: c.cianoSuave,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: c.ciano.withOpacity(0.4), width: 1),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            izIcone('teclado', 14, c.ciano),
+            const SizedBox(width: 6),
+            Text(
+              '${translate('Relative mouse mode')} · '
+              '${translate('rel-mouse-exit-{${isMacOS ? "Cmd+G" : "Ctrl+Alt"}}-tip')}',
+              style: izTexto(12.4, c.ciano, w: FontWeight.w600),
+            ),
+          ],
+        ),
+      );
+    });
   }
 }
 

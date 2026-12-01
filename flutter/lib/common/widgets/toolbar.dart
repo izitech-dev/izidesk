@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/izidesk_operador_visual.dart' show izideskOperador;
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/common/widgets/login.dart';
@@ -612,7 +613,8 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
     );
   }
   // note
-  if (isDefaultConn && !bind.isDisableAccount()) {
+  // IZIDESK Operador: sem a Nota (ela pede login numa conta do motor original).
+  if (isDefaultConn && !bind.isDisableAccount() && !izideskOperador) {
     v.add(
       TTextMenu(
           child: Text(translate('Note')),
@@ -692,8 +694,10 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
         actionId: kShortcutActionToggleBlockInput));
   }
   // switchSides
+  // IZIDESK Operador: sem Trocar lados (o programa só conecta para fora).
   if (isDefaultConn &&
       isDesktop &&
+      !izideskOperador &&
       ffiModel.keyboard &&
       pi.platform != kPeerPlatformAndroid &&
       versionCmp(pi.version, '1.2.0') >= 0 &&
@@ -1151,7 +1155,9 @@ Future<List<TToggleMenu>> toolbarDisplayToggle(
   }
 
   final privacyModeState = PrivacyModeState.find(id);
-  if (pi.isSupportMultiDisplay &&
+  // IZIDESK Operador: as telas abrem dentro da aba; as duas opções de janela por monitor saem.
+  if (!izideskOperador &&
+      pi.isSupportMultiDisplay &&
       (privacyModeState.isEmpty ||
           allowDisplaySwitchInPrivacyMode(pi, privacyModeState.value)) &&
       pi.displaysCount.value > 1 &&
@@ -1170,7 +1176,7 @@ Future<List<TToggleMenu>> toolbarDisplayToggle(
   }
 
   final isMultiScreens = !isWeb && (await getScreenRectList()).length > 1;
-  if (pi.isSupportMultiDisplay && isMultiScreens) {
+  if (!izideskOperador && pi.isSupportMultiDisplay && isMultiScreens) {
     final value = bind.sessionGetUseAllMyDisplaysForTheRemoteSession(
             sessionId: ffi.sessionId) ==
         'Y';

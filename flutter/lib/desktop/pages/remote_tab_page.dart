@@ -116,6 +116,11 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
       // (No construtor ainda não há `widget`: o número da janela vem dos parâmetros.)
       _izideskIdDaJanela = params['windowId'] as int?;
       stateGlobal.showTabBar.value = false;
+      stateGlobal.izideskSemBarraDeAbas = true;
+      // O motor desconta o topo da janela para desenhar a tela e situar o mouse: aqui o topo é
+      // o cabeçalho e as abas do Console, na escala escolhida (zero em tela cheia).
+      stateGlobal.izideskAlturaDoTopo = izideskAlturaDaMoldura;
+      izideskTrazAbaParaFrente = _izideskTrazParaFrente;
       izideskCarregaPreferencias();
       tabController.onSelected = _izideskAoSelecionar;
       if (peerId == null) _izideskAbreNovaConexao();
@@ -128,14 +133,33 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
   int _izideskContador = 0;
   int? _izideskIdDaJanela;
 
+  /// Uma aba veio para a frente. A página da sessão pode ainda não ter montado (acabou de ser
+  /// criada): nada aqui pode depender dela, e a própria página chama isto de novo ao montar.
   void _izideskAoSelecionar(String id) {
     final pagina = tabController.widget(id);
     if (pagina is RemotePage) {
-      bind.setCurSessionId(sessionId: pagina.ffi.sessionId);
-      UnreadChatCountState.find(id).value = 0;
+      final ffi = pagina.ffiSeMontada;
+      if (ffi != null) bind.setCurSessionId(sessionId: ffi.sessionId);
+      if (Get.isRegistered<RxInt>(tag: UnreadChatCountState.tag(id))) {
+        UnreadChatCountState.find(id).value = 0;
+      }
+    } else {
+      // A aba "Nova Conexão": o cursor volta para o campo da ID.
+      final aoMostrar = izideskAoMostrarAba[id];
+      if (aoMostrar != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => aoMostrar());
+      }
     }
     WindowController.fromWindowId(_izideskIdDaJanela ?? stateGlobal.windowId)
         .setTitle(izideskTituloDaAba(id));
+  }
+
+  /// O aviso de uma sessão (senha errada, conexão caiu) traz a aba dela para a frente.
+  void _izideskTrazParaFrente(String id) {
+    final estado = tabController.state.value;
+    final indice = estado.tabs.indexWhere((tab) => tab.key == id);
+    if (indice < 0 || indice == estado.selected) return;
+    tabController.jumpTo(indice);
   }
 
   void _izideskAbreNovaConexao() {
@@ -152,7 +176,9 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
     Future.delayed(Duration.zero, () => tabController.jumpToByKey(chave));
   }
 
-  /// O X de uma aba. A de sessão confirma antes, porque o atendimento cai.
+  /// O X de uma aba. A de sessão confirma antes, porque o atendimento cai. A pergunta aparece
+  /// sobre a janela inteira (e não dentro da página da sessão, que pode estar escondida atrás
+  /// de outra aba ou ainda nem ter montado).
   Future<void> _izideskFechaAba(String chave) async {
     final pagina = tabController.widget(chave);
     if (pagina is! RemotePage) {
@@ -160,7 +186,7 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
       return;
     }
     final nome = izideskNomesDasSessoes[chave] ?? chave;
-    final confirmou = await pagina.ffi.dialogManager.show<bool>((setState, close, context) {
+    final confirmou = await gFFI.dialogManager.show<bool>((setState, close, context) {
       return CustomAlertDialog(
         title: const Text('Encerrar o atendimento'),
         content: Text('A tela de $nome fecha, e a Estação deixa de ser controlada.'),
@@ -592,8 +618,10 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
     }
   }
 
-  _update_remote_count() =>
-      RemoteCountState.find().value = tabController.length;
+  // IZIDESK Operador: conta só as sessões (a aba "Nova Conexão" não é atendimento).
+  _update_remote_count() => RemoteCountState.find().value = izideskOperador
+      ? tabController.state.value.tabs.where((e) => e.page is RemotePage).length
+      : tabController.length;
 
   Future<dynamic> _remoteMethodHandler(call, fromWindowId) async {
     debugPrint(
@@ -687,18 +715,22 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
       }
       return jumpOk;
     } else if (call.method == kWindowEventGetRemoteList) {
-      // Só as sessões: as abas "Nova Conexão" do IZIDESK Operador não são Estações.
-      return tabController.state.value.tabs
+      // Só as sessões: as abas "Nova Conexão" do IZIDESK Operador não são Estações. Sem
+      // sessão, nulo (uma lista vazia virava uma Estação de ID em branco nas preferências).
+      final ids = tabController.state.value.tabs
           .where((e) => e.page is RemotePage)
           .map((e) => e.key)
-          .toList()
-          .join(',');
+          .toList();
+      return ids.isEmpty ? null : ids.join(',');
     } else if (call.method == kWindowEventGetSessionIdList) {
-      return tabController.state.value.tabs
-          .where((e) => e.page is RemotePage)
-          .map((e) => '${e.key},${(e.page as RemotePage).ffi.sessionId}')
-          .toList()
-          .join(';');
+      final pares = <String>[];
+      for (final e in tabController.state.value.tabs) {
+        final pagina = e.page;
+        if (pagina is! RemotePage) continue;
+        final ffi = pagina.ffiSeMontada;
+        if (ffi != null) pares.add('${e.key},${ffi.sessionId}');
+      }
+      return pares.join(';');
     } else if (call.method == kWindowEventGetCachedSessionData) {
       // Ready to show new window and close old tab.
       final args = jsonDecode(call.arguments);
@@ -719,13 +751,15 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
         tabController.closeBy(id);
       }
     } else if (call.method == kWindowEventRemoteWindowCoords) {
-      final paginaSelecionada = tabController.state.value.selectedTabInfo.page;
-      if (paginaSelecionada is! RemotePage) {
+      final estado = tabController.state.value;
+      final paginaSelecionada = estado.selected >= 0 && estado.selected < estado.tabs.length
+          ? estado.selectedTabInfo.page
+          : null;
+      final ffi = paginaSelecionada is RemotePage ? paginaSelecionada.ffiSeMontada : null;
+      if (ffi == null) {
         _update_remote_count();
         return null;
       }
-      final remotePage = paginaSelecionada;
-      final ffi = remotePage.ffi;
       final displayRect = ffi.ffiModel.displaysRect();
       if (displayRect != null) {
         final wc = WindowController.fromWindowId(windowId());

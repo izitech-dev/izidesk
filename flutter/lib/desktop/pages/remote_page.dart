@@ -68,6 +68,14 @@ class RemotePage extends StatefulWidget {
 
   FFI get ffi => (_lastState.value! as _RemotePageState)._ffi;
 
+  /// IZIDESK: o motor da sessão, ou nulo enquanto a página não montou (ou depois de fechar).
+  /// O [ffi] acima lança erro nesses momentos; quem pode chegar antes usa este.
+  FFI? get ffiSeMontada {
+    final s = _lastState.value;
+    if (s is _RemotePageState && s.mounted) return s._ffi;
+    return null;
+  }
+
   void releaseMacOSInputForTabTransfer() {
     if (!isMacOS) return;
     // Release before removing the source tab. Its delayed disposal must not
@@ -157,6 +165,9 @@ class _RemotePageState extends State<RemotePage>
       WidgetsBinding.instance.addObserver(this);
       _tabStateSubscription =
           widget.tabController?.state.listen(_onMacOSTabStateChanged);
+    } else if (isWindows) {
+      _tabStateSubscription =
+          widget.tabController?.state.listen(_onWindowsTabStateChanged);
     }
     Get.put<FFI>(_ffi, tag: widget.id);
     _ffi.imageModel.addCallbackOnFirstImage((String peerId) {
@@ -192,8 +203,9 @@ class _RemotePageState extends State<RemotePage>
     );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
-      _ffi.dialogManager
-          .showLoading(translate('Connecting...'), onCancel: closeConnection);
+      // IZIDESK: o Cancelar fecha ESTA sessão (sem a ID, fechava a aba que estivesse na frente).
+      _ffi.dialogManager.showLoading(translate('Connecting...'),
+          onCancel: () => closeConnection(id: widget.id));
     });
     WakelockManager.enable(_uniqueKey);
 
@@ -311,6 +323,21 @@ class _RemotePageState extends State<RemotePage>
         _syncMacOSKeyboardGrab(reassert: true);
       }
     });
+  }
+
+  // IZIDESK (Windows): quando outra aba vem para a frente, esta sessão solta o teclado. Sem
+  // isto, o teclado continuava preso à sessão escondida, e o que se digitava na aba
+  // "Nova Conexão" ia para o computador atendido.
+  bool _izEraSelecionada = true;
+  void _onWindowsTabStateChanged(DesktopTabState _) {
+    if (!mounted) return;
+    final selecionada = _isSelectedTab;
+    if (_izEraSelecionada && !selecionada) {
+      if (_rawKeyFocusNode.hasFocus) _rawKeyFocusNode.unfocus();
+      _cursorOverImage.value = false;
+      _ffi.inputModel.enterOrLeave(false);
+    }
+    _izEraSelecionada = selecionada;
   }
 
   void _releaseMacOSRemoteInput() {
@@ -662,6 +689,8 @@ class _RemotePageState extends State<RemotePage>
       }
       _tabStateSubscription?.cancel();
       WidgetsBinding.instance.removeObserver(this);
+    } else {
+      _tabStateSubscription?.cancel();
     }
     super.dispose();
     debugPrint("REMOTE PAGE dispose session $sessionId ${widget.id}");

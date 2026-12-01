@@ -55,11 +55,19 @@ jobs:
             lib/desktop/pages/izidesk_operador_janela.dart \
             lib/desktop/pages/izidesk_cliente_home.dart \
             lib/desktop/pages/remote_tab_page.dart \
+            lib/desktop/pages/remote_page.dart \
             lib/desktop/pages/desktop_home_page.dart \
             lib/desktop/pages/desktop_tab_page.dart \
             lib/desktop/widgets/remote_toolbar.dart \
+            lib/desktop/widgets/tabbar_widget.dart \
+            lib/common.dart \
+            lib/common/widgets/dialog.dart \
+            lib/common/widgets/overlay.dart \
+            lib/common/widgets/toolbar.dart \
             lib/utils/multi_window_manager.dart \
             lib/utils/izidesk_miniaturas.dart \
+            lib/utils/izidesk_registro_de_erros.dart \
             lib/models/state_model.dart \
+            lib/models/shortcut_model.dart \
             lib/models/model.dart \
             lib/main.dart

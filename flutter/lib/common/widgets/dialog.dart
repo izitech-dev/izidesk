@@ -25,7 +25,7 @@ void clientClose(SessionID sessionId, FFI ffi) async {
     if (await showConnEndAuditDialogCloseCanceled(ffi: ffi)) {
       return;
     }
-    closeConnection();
+    closeConnection(sessionId: sessionId);
   } else {
     msgBox(sessionId, 'info', 'Close', 'Are you sure to close the connection?',
         '', ffi.dialogManager);
@@ -901,7 +901,7 @@ void wrongPasswordDialog(SessionID sessionId,
   dialogManager.show((setState, close, context) {
     cancel() {
       close();
-      closeConnection();
+      closeConnection(sessionId: sessionId);
     }
 
     submit() {
@@ -988,7 +988,7 @@ _connectDialog(
   dialogManager.show((setState, close, context) {
     cancel() {
       close();
-      closeConnection();
+      closeConnection(sessionId: sessionId);
     }
 
     submit() {
@@ -1398,7 +1398,7 @@ void showWaitAcceptDialog(SessionID sessionId, String type, String title,
   dialogManager.dismissAll();
   dialogManager.show((setState, close, context) {
     onCancel() {
-      closeConnection();
+      closeConnection(sessionId: sessionId);
     }
 
     return CustomAlertDialog(
@@ -2368,7 +2368,7 @@ void enter2FaDialog(
   dialogManager.show((setState, close, context) {
     cancel() {
       close();
-      closeConnection();
+      closeConnection(sessionId: sessionId);
     }
 
     submit() {

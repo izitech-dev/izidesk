@@ -37,10 +37,20 @@ class StateGlobal {
   // Use for desktop -> remote toolbar -> resolution
   final Map<String, Map<int, String?>> _lastResolutionGroupValues = {};
 
+  // IZIDESK Operador: a janela do programa troca a barra de abas do motor pelo cabeçalho e
+  // pelas abas do Console. Ela preenche estes dois campos (só nela; cada janela tem os seus).
+  /// A altura do topo, na escala atual: o motor desconta isto da janela.
+  double Function()? izideskAlturaDoTopo;
+
+  /// A barra de abas do motor nunca aparece nesta janela.
+  bool izideskSemBarraDeAbas = false;
+
   int get windowId => _windowId;
   RxBool get fullscreen => _fullscreen;
   bool get isMinimized => _isMinimized;
-  double get tabBarHeight => fullscreen.isTrue ? 0 : kDesktopRemoteTabBarHeight;
+  double get tabBarHeight => fullscreen.isTrue
+      ? 0
+      : (izideskAlturaDoTopo?.call() ?? kDesktopRemoteTabBarHeight);
   RxBool get showTabBar => _showTabBar;
   RxDouble get resizeEdgeSize => _resizeEdgeSize;
   RxDouble get windowBorderWidth => _windowBorderWidth;
@@ -79,8 +89,9 @@ class StateGlobal {
   setFullscreen(bool v, {bool procWnd = true}) {
     if (_fullscreen.value != v) {
       _fullscreen.value = v;
-      // IZIDESK Operador: a barra de abas do motor nunca volta; as abas são as do Console.
-      _showTabBar.value = !_fullscreen.value && !(isDesktop && bind.isOutgoingOnly());
+      // IZIDESK Operador: na janela do programa a barra de abas do motor nunca volta (as abas
+      // são as do Console). As outras janelas (a Câmera, por exemplo) seguem o motor.
+      _showTabBar.value = !_fullscreen.value && !izideskSemBarraDeAbas;
       if (isWebDesktop) {
         procFullscreenWeb();
       } else {

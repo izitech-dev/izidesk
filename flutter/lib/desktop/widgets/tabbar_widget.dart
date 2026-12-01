@@ -135,15 +135,27 @@ class DesktopTabController {
     if (index < 0 || index > len - 1) return;
     final key = state.value.tabs[index].key;
     final currentSelected = state.value.selected;
-    int toIndex = 0;
-    if (index == len - 1) {
-      toIndex = max(0, currentSelected - 1);
-    } else if (index < len - 1 && index < currentSelected) {
-      toIndex = max(0, currentSelected - 1);
+    // IZIDESK: a aba que fica na frente depois de fechar uma.
+    // - fechou uma à esquerda da aberta: a aberta continua, uma posição antes;
+    // - fechou uma à direita: a aberta continua onde está;
+    // - fechou a aberta: a vizinha da direita (ou a da esquerda, se era a última).
+    // O motor original voltava para a primeira aba em vários desses casos.
+    int toIndex;
+    if (index < currentSelected) {
+      toIndex = currentSelected - 1;
+    } else if (index > currentSelected) {
+      toIndex = currentSelected;
+    } else {
+      toIndex = min(index, len - 2);
     }
+    toIndex = max(0, toIndex);
     state.value.tabs.removeAt(index);
     state.value.scrollController.itemCount = state.value.tabs.length;
-    jumpTo(toIndex);
+    try {
+      jumpTo(toIndex);
+    } catch (e) {
+      debugPrint("Failed to jumpTo after remove: $e");
+    }
     onRemoved?.call(index, key);
   }
 
@@ -173,7 +185,13 @@ class DesktopTabController {
         callOnSelected) {
       if (state.value.tabs.length > index) {
         final key = state.value.tabs[index].key;
-        onSelected?.call(key);
+        // IZIDESK: um erro de quem escuta a troca de aba não pode interromper quem trocou
+        // (o fechamento da aba parava no meio, e o X "não fazia nada").
+        try {
+          onSelected?.call(key);
+        } catch (e) {
+          debugPrint("onSelected failed for $key: $e");
+        }
       }
     }
     return true;
@@ -553,6 +571,17 @@ class _DesktopTabState extends State<DesktopTab>
   }
 
   List<Widget> _tabWidgets = [];
+
+  /// As [quantas] primeiras abas mostram as mesmas páginas (o mesmo objeto) da lista guardada.
+  bool _izMesmasPaginas(int quantas) {
+    final tabs = state.value.tabs;
+    if (tabs.length < quantas || _tabWidgets.length < quantas) return false;
+    for (var i = 0; i < quantas; i++) {
+      if (!identical(tabs[i].page, _tabWidgets[i])) return false;
+    }
+    return true;
+  }
+
   Widget _buildPageView() {
     final child = Container(
         child: Obx(() => PageView(
@@ -568,11 +597,17 @@ class _DesktopTabState extends State<DesktopTab>
 
               /// to-do refactor, separate connection state and UI state for remote session.
               /// [workaround] PageView children need an immutable list, after it has been passed into PageView
+              // IZIDESK: a lista guardada só vale se as páginas forem AS MESMAS, e não só a mesma
+              // quantidade. Trocar uma aba por outra no mesmo instante (a "Nova Conexão" pela
+              // sessão, ou a sessão fechada pela "Nova Conexão") mantinha a página antiga: a sessão
+              // não começava, ou continuava conectada escondida.
               final tabLen = state.value.tabs.length;
-              if (tabLen == _tabWidgets.length) {
+              final mesmasPaginas = _izMesmasPaginas(_tabWidgets.length);
+              if (tabLen == _tabWidgets.length && mesmasPaginas) {
                 return _tabWidgets;
               } else if (_tabWidgets.isNotEmpty &&
-                  tabLen == _tabWidgets.length + 1) {
+                  tabLen == _tabWidgets.length + 1 &&
+                  mesmasPaginas) {
                 /// On add. Use the previous list(pointer) to prevent item's state init twice.
                 /// *[_tabWidgets.isNotEmpty] means TabsWindow(remote_tab_page or file_manager_tab_page) opened before, but was hidden. In this case, we have to reload, otherwise the child can't be built.
                 _tabWidgets.add(state.value.tabs.last.page);

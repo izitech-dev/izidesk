@@ -3,6 +3,7 @@ import 'package:debounce_throttle/debounce_throttle.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:flutter_hbb/models/state_model.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
 
@@ -289,7 +290,8 @@ class DraggableKeyPosition {
     if (x + w > size.width) {
       x = size.width - w;
     }
-    final tabBarHeight = isDesktop ? kDesktopRemoteTabBarHeight : 0;
+    // IZIDESK: a altura real do topo (no Operador, o cabeçalho e as abas do Console).
+    final tabBarHeight = isDesktop ? stateGlobal.tabBarHeight : 0;
     if (y + h > (size.height - tabBarHeight)) {
       y = size.height - tabBarHeight - h;
     }

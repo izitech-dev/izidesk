@@ -161,6 +161,10 @@ class _IzideskOperadorHomeState extends State<IzideskOperadorHome>
       if (mounted) setState(() => _focoNoId = _focoDoId.hasFocus);
     });
     _relogio = Timer.periodic(const Duration(seconds: 20), (_) => _atualiza());
+    // Quando esta aba volta para a frente, o cursor volta para o campo da ID.
+    izideskAoMostrarAba[widget.chaveDaAba] = () {
+      if (mounted) _focoDoId.requestFocus();
+    };
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _atualiza();
       if (mounted) _focoDoId.requestFocus();
@@ -169,6 +173,7 @@ class _IzideskOperadorHomeState extends State<IzideskOperadorHome>
 
   @override
   void dispose() {
+    izideskAoMostrarAba.remove(widget.chaveDaAba);
     _relogio?.cancel();
     _campoId.dispose();
     _focoDoId.dispose();

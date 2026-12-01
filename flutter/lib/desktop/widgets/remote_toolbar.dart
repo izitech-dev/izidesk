@@ -208,6 +208,8 @@ class _IzAparencia {
     final c = IzCores.of(context);
     final vermelho =
         cor == _ToolbarTheme.redColor || cor == _ToolbarTheme.hoverRedColor;
+    final azul =
+        cor == _ToolbarTheme.blueColor || cor == _ToolbarTheme.hoverBlueColor;
     final Color tinta;
     final Color fundo;
     if (nome == 'fechar') {
@@ -216,7 +218,10 @@ class _IzAparencia {
     } else if (vermelho) {
       tinta = c.ruim;
       fundo = c.ruimSuave;
-    } else if (nome == 'fixar') {
+    } else if (nome == 'fixar' ||
+        nome == 'telefone' ||
+        (nome == 'celular' && azul)) {
+      // Ligado: a barra fixada, a chamada de voz em curso, as ações do Android abertas.
       tinta = c.ciano;
       fundo = c.cianoSuave;
     } else {
@@ -1134,7 +1139,9 @@ class _MonitorCycle {
     if (t < 2) return;
     final from = _inRange ? _current : -1;
     final target = (from + 1) % t;
-    final isChooseDisplayToOpenInNewWindow = _pi.isSupportMultiDisplay &&
+    // IZIDESK Operador: a tela escolhida abre dentro da aba (janela por monitor desligada).
+    final isChooseDisplayToOpenInNewWindow = !izideskOperador &&
+        _pi.isSupportMultiDisplay &&
         bind.sessionGetDisplaysAsIndividualWindows(sessionId: ffi.sessionId) ==
             'Y';
     if (isChooseDisplayToOpenInNewWindow) {
@@ -1256,8 +1263,11 @@ class _MonitorMenu extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         Row(children: buildMonitorList(context, false)),
-        supportIndividualWindows ? Divider() : Offstage(),
-        supportIndividualWindows ? chooseDisplayBehavior() : Offstage(),
+        // IZIDESK Operador: sem a opção de abrir cada tela numa janela.
+        supportIndividualWindows && !izideskOperador ? Divider() : Offstage(),
+        supportIndividualWindows && !izideskOperador
+            ? chooseDisplayBehavior()
+            : Offstage(),
       ],
     );
   }
@@ -1427,7 +1437,9 @@ class _MonitorMenu extends StatelessWidget {
     }
     RxInt display = CurrentDisplayState.find(id);
     if (display.value != i) {
-      final isChooseDisplayToOpenInNewWindow = pi.isSupportMultiDisplay &&
+      // IZIDESK Operador: a tela escolhida abre dentro da aba (janela por monitor desligada).
+      final isChooseDisplayToOpenInNewWindow = !izideskOperador &&
+          pi.isSupportMultiDisplay &&
           bind.sessionGetDisplaysAsIndividualWindows(
                   sessionId: ffi.sessionId) ==
               'Y';
@@ -1687,7 +1699,10 @@ class ScreenAdjustor {
             : 0.0;
         final windowEdge = kWindowBorderWidth + resizePadding;
         horizontalEdges = windowEdge * 2;
-        verticalEdges = kDesktopRemoteTabBarHeight + windowEdge * 2;
+        // IZIDESK Operador: o topo é o cabeçalho e as abas do Console.
+        verticalEdges = (stateGlobal.izideskAlturaDoTopo?.call() ??
+                kDesktopRemoteTabBarHeight) +
+            windowEdge * 2;
       } else {
         horizontalEdges = CanvasModel.leftToEdge + CanvasModel.rightToEdge;
         verticalEdges = CanvasModel.topToEdge + CanvasModel.bottomToEdge;
@@ -3234,7 +3249,10 @@ class _IconMenuButtonState extends State<_IconMenuButton> {
             message: translate(widget.tooltip),
             child: Material(
                 type: MaterialType.transparency,
+                // IZIDESK Operador: o fundo é o quadrado inteiro do botão, com o ícone no meio.
                 child: Ink(
+                    width: aparencia == null ? null : (widget.width ?? tamanho),
+                    height: aparencia == null ? null : tamanho,
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(raio),
                       color: fundo,
@@ -3328,7 +3346,10 @@ class _IconSubmenuButtonState extends State<_IconSubmenuButton> {
                 message: translate(widget.tooltip),
                 child: Material(
                     type: MaterialType.transparency,
+                    // IZIDESK Operador: o fundo é o quadrado inteiro do botão, com o ícone no meio.
                     child: Ink(
+                        width: aparencia == null ? null : (widget.width ?? tamanho),
+                        height: aparencia == null ? null : tamanho,
                         decoration: BoxDecoration(
                           borderRadius: BorderRadius.circular(raio),
                           color: fundo,
@@ -3581,9 +3602,21 @@ class _DraggableShowHideState extends State<_DraggableShowHide> {
     return winner;
   }
 
+  // IZIDESK Operador: a barra vive na página da sessão, abaixo do cabeçalho e das abas. O
+  // arraste chega em coordenadas da janela; aqui ele passa para as da página.
+  double get _izTopo => izideskOperador ? stateGlobal.tabBarHeight : 0.0;
+  Size _izPagina(Size janela) {
+    final topo = _izTopo;
+    if (topo <= 0) return janela;
+    final altura = janela.height - topo;
+    return Size(janela.width, altura < 0 ? 0 : altura);
+  }
+
+  Offset _izNaPagina(Offset cursor) => cursor.translate(0, -_izTopo);
+
   void _ensureDragGrabOffset(Offset cursor) {
     if (_dragGrabOffset != null) return;
-    final mediaSize = MediaQueryData.fromView(View.of(context)).size;
+    final mediaSize = _izPagina(MediaQueryData.fromView(View.of(context)).size);
     final toolbarSize =
         _toolbarSizeForEdge(widget.edge.value, widget.toolbarSize.value);
     _dragToolbarSize = toolbarSize;
@@ -3606,9 +3639,10 @@ class _DraggableShowHideState extends State<_DraggableShowHide> {
     return _clampToolbarFraction(offset, 0, extent);
   }
 
-  void _updatePreview(Offset cursor) {
+  void _updatePreview(Offset cursorNaJanela) {
+    final cursor = _izNaPagina(cursorNaJanela);
     _ensureDragGrabOffset(cursor);
-    final mediaSize = MediaQueryData.fromView(View.of(context)).size;
+    final mediaSize = _izPagina(MediaQueryData.fromView(View.of(context)).size);
     final winner = _nearestToolbarEdge(cursor, mediaSize);
     widget.previewEdge.value = winner;
 
@@ -3711,7 +3745,7 @@ class _DraggableShowHideState extends State<_DraggableShowHide> {
           widget.markDragEpoch();
           final pointerDown = _lastPointerDown;
           if (pointerDown != null) {
-            _ensureDragGrabOffset(pointerDown);
+            _ensureDragGrabOffset(_izNaPagina(pointerDown));
           }
           widget.dragging.value = true;
           // Seed the preview at the current docked edge/fraction so something

@@ -29,6 +29,7 @@ import 'package:flutter_hbb/models/terminal_model.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:flutter_hbb/utils/izidesk_miniaturas.dart';
+import 'package:flutter_hbb/common/izidesk_operador_visual.dart';
 import 'package:flutter_hbb/utils/http_service.dart' as http;
 import 'package:tuple/tuple.dart';
 import 'package:image/image.dart' as img2;
@@ -278,6 +279,9 @@ class FfiModel with ChangeNotifier {
   void _izideskAgendaMiniatura(SessionID sessionId) {
     if (!isDesktop || !bind.isOutgoingOnly()) return;
     void pede() {
+      // Uma captura pedida pelo Operador ainda está a caminho: a da miniatura espera a próxima
+      // vez, para não ficar com a resposta dela (e o Operador sem a janela de salvar).
+      if (timerScreenshot != null) return;
       final tela = _pi.currentDisplay == kAllDisplayValue ? 0 : _pi.currentDisplay;
       _izideskMiniaturaPedida = true;
       _izideskMiniaturaPrazo?.cancel();
@@ -956,6 +960,14 @@ class FfiModel with ChangeNotifier {
       parent.target?.inputModel.setRelativeMouseMode(false);
     }
 
+    // IZIDESK Operador: o aviso de uma sessão aparece na página dela. Se a aba dela não estiver
+    // na frente, ela vem para a frente, senão o aviso fica escondido e rouba o foco.
+    if (izideskOperador &&
+        type != 'restarting' &&
+        text != kMsgboxTextWaitingForImage) {
+      izideskTrazAbaParaFrente?.call(peerId);
+    }
+
     if (type == 're-input-password') {
       wrongPasswordDialog(sessionId, dialogManager, type, title, text);
     } else if (type == 'input-2fa') {
@@ -1114,7 +1126,7 @@ class FfiModel with ChangeNotifier {
     if (showNoteEdit) {
       await showConnEndAuditDialogCloseCanceled(
           ffi: parent.target!, type: type, title: title, text: text);
-      closeConnection();
+      closeConnection(sessionId: sessionId);
     } else {
       VoidCallback? onSubmit;
       if (noteAllowed && hasRetry) {
@@ -1124,7 +1136,7 @@ class FfiModel with ChangeNotifier {
           _timer = null;
           await showConnEndAuditDialogCloseCanceled(
               ffi: ffi, type: type, title: title, text: text);
-          closeConnection();
+          closeConnection(sessionId: sessionId);
         };
       }
       msgBox(sessionId, type, title, text, link, dialogManager,
@@ -1188,13 +1200,13 @@ class FfiModel with ChangeNotifier {
           ffi: parent.target!, type: type, title: title, text: text2)) {
         return;
       }
-      closeConnection();
+      closeConnection(sessionId: sessionId);
       return;
     }
 
     dialogManager.show(tag: '$sessionId-$type', (setState, close, context) {
       onClose() {
-        closeConnection();
+        closeConnection(sessionId: sessionId);
         close();
       }
 
@@ -1226,7 +1238,7 @@ class FfiModel with ChangeNotifier {
   void showConnectedWaitingForImage(OverlayDialogManager dialogManager,
       SessionID sessionId, String type, String title, String text) {
     onClose() {
-      closeConnection();
+      closeConnection(sessionId: sessionId);
     }
 
     if (waitForFirstImage.isFalse) return;
@@ -1576,6 +1588,8 @@ class FfiModel with ChangeNotifier {
   }
 
   tryUseAllMyDisplaysForTheRemoteSession(String peerId) async {
+    // IZIDESK Operador: as telas abrem dentro da aba; janela por monitor fica desligada.
+    if (izideskOperador) return;
     if (bind.sessionGetUseAllMyDisplaysForTheRemoteSession(
             sessionId: sessionId) !=
         'Y') {

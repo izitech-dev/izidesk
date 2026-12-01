@@ -699,7 +699,21 @@ String formatDurationToTime(Duration duration) {
   return "${totalTime.toString().padLeft(2, "0")}:${mins.toString().padLeft(2, "0")}:${secs.toString().padLeft(2, "0")}";
 }
 
-closeConnection({String? id}) {
+/// IZIDESK: a aba cuja sessão é [sessionId] (as abas de sessão guardam o motor com a ID da aba).
+String? _abaDaSessao(DesktopTabController controller, SessionID sessionId) {
+  final procurada = sessionId.toString();
+  for (final tab in controller.state.value.tabs) {
+    if (Get.isRegistered<FFI>(tag: tab.key) &&
+        Get.find<FFI>(tag: tab.key).sessionId.toString() == procurada) {
+      return tab.key;
+    }
+  }
+  return null;
+}
+
+/// Fecha a sessão. Sem [id], o motor original fechava a aba que estivesse na frente; quem
+/// sabe a sessão dona do aviso passa [sessionId] (IZIDESK), e só a aba dela fecha.
+closeConnection({String? id, SessionID? sessionId}) {
   if (isAndroid || isIOS) {
     () async {
       await SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
@@ -723,6 +737,13 @@ closeConnection({String? id}) {
         unawaited(controller.onCloseWindow!().catchError((e, _) {
           debugPrint('[closeConnection] Failed to close terminal window: $e');
         }));
+        return;
+      }
+      if (id == null && sessionId != null) {
+        // A aba da sessão já fechou: não fecha outra no lugar dela.
+        final aba = _abaDaSessao(controller, sessionId);
+        if (aba == null) return;
+        controller.closeBy(aba);
         return;
       }
       controller.closeBy(id);
@@ -1191,7 +1212,7 @@ void msgBox(SessionID sessionId, String type, String title, String text,
         value: 'N',
       );
       dialogManager.dismissAll();
-      closeConnection();
+      closeConnection(sessionId: sessionId);
     }
 
     void continueSession() {
@@ -1234,7 +1255,7 @@ void msgBox(SessionID sessionId, String type, String title, String text,
     } else {
       // https://github.com/rustdesk/rustdesk/blob/5e9a31340b899822090a3731769ae79c6bf5f3e5/src/ui/common.tis#L263
       if (!type.contains("custom") && desktopType != DesktopType.portForward) {
-        closeConnection();
+        closeConnection(sessionId: sessionId);
       }
     }
   }

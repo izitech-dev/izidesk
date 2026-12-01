@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/izidesk_operador_visual.dart' show izideskOperador;
 import 'package:flutter_hbb/main.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 
@@ -256,7 +257,9 @@ class RustDeskMultiWindowManager {
     final msg = jsonEncode(params);
 
     // separate window for file transfer is not supported
+    // IZIDESK Operador: a sessão sempre abre como aba da janela do programa.
     bool openInTabs = type != WindowType.RemoteDesktop ||
+        izideskOperador ||
         mainGetLocalBoolOptionSync(kOptionOpenNewConnInTabs);
 
     if (windows.length > 1 || !openInTabs) {
@@ -286,8 +289,13 @@ class RustDeskMultiWindowManager {
       'type': WindowType.RemoteDesktop.index,
       'izidesk_inicio': true,
     });
-    await newSessionWindow(WindowType.RemoteDesktop, 'IZIDESK Operador', msg,
-        _remoteDesktopWindows, false);
+    final windowId = await newSessionWindow(WindowType.RemoteDesktop,
+        'IZIDESK Operador', msg, _remoteDesktopWindows, false);
+    // O título que a janela de sessão do motor ganha ao nascer ("… - Remote Desktop - …") dá
+    // lugar ao do programa; a própria janela atualiza o título a cada aba escolhida.
+    try {
+      await WindowController.fromWindowId(windowId).setTitle('IZIDESK Operador');
+    } catch (_) {}
   }
 
   Future<MultiWindowCallResult> newRemoteDesktop(

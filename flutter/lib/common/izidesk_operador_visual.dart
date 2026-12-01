@@ -181,6 +181,22 @@ final Map<String, String> izideskNomesDasSessoes = {};
 /// Qual aba "Nova Conexão" pediu cada sessão: ela é trocada pela sessão quando a sessão abre.
 final Map<String, String> izideskAbaQuePediu = {};
 
+/// Traz para a frente a aba de uma sessão (pela ID do motor). A janela do programa preenche.
+void Function(String chave)? izideskTrazAbaParaFrente;
+
+/// O que cada aba "Nova Conexão" faz quando volta para a frente (pôr o cursor no campo da ID).
+final Map<String, VoidCallback> izideskAoMostrarAba = {};
+
+/// A altura do cabeçalho e da fileira de abas, na escala 100%.
+const double kIzideskAlturaDoCabecalho = 64;
+const double kIzideskAlturaDasAbas = 46;
+
+/// Quanto a moldura (cabeçalho + abas) ocupa no topo da janela, na escala atual. O motor
+/// desconta isto do tamanho da janela para desenhar a tela da Estação e para saber onde o
+/// mouse está: com o valor errado, a imagem saía cortada e o clique caía abaixo do ponteiro.
+double izideskAlturaDaMoldura() =>
+    (kIzideskAlturaDoCabecalho + kIzideskAlturaDasAbas) * izideskEscala.value;
+
 String izideskTituloDaAba(String chave) {
   if (izideskEhNovaConexao(chave)) return 'IZIDESK Operador';
   final nome = izideskNomesDasSessoes[chave];
