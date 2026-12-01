@@ -165,6 +165,11 @@ pub fn core_main() -> Option<CoreMainAction> {
             && (is_quick_support_exe(&arg_exe)
                 || config::LocalConfig::get_option("pre-elevate-service") == "Y"
                 || (!click_setup && crate::platform::is_elevated(None).unwrap_or(false)));
+        // IZIDESK Operador: só conecta para fora; o serviço portátil (que captura a tela deste
+        // computador para quem conecta) não tem uso e não é iniciado.
+        if config::is_outgoing_only() {
+            _is_quick_support = false;
+        }
         crate::portable_service::client::set_quick_support(_is_quick_support);
     }
     let mut log_name = "".to_owned();

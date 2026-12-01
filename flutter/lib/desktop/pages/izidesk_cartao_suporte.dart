@@ -11,6 +11,7 @@
 // a janela acompanha, presa ao canto da área de trabalho.
 
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:dash_chat_2/dash_chat_2.dart';
@@ -121,22 +122,28 @@ Future<void> izideskCartaoMostraJanela({bool inicio = false}) async {
   await windowManager.show(inactive: true);
 }
 
-/// Prende a janela ao canto inferior direito da área de trabalho, com o tamanho pedido.
-Future<void> _posiciona(Size tamanho) async {
+/// Prende a janela ao canto inferior direito da área de trabalho, com a área útil do tamanho do
+/// cartão. Tudo em pixels de verdade: [conteudo] é o cartão (em pontos) e [dpr] a escala desta
+/// janela; [clienteFisico] é a área útil que a janela tem agora.
+///
+/// A janela do Windows tem uma borda invisível (uns 8 pixels de cada lado) que conta no tamanho
+/// da janela mas não na área útil: dimensionar pela janela cortava o cartão. Aqui a diferença
+/// entre a janela e a área útil é medida e somada.
+Future<void> _posiciona(Size conteudo, double dpr, Size clienteFisico) async {
   window_size.PlatformWindow? janela;
   try {
     janela = await window_size.getWindowInfo();
   } catch (_) {}
   final tela = janela?.screen;
   if (janela == null || tela == null) {
-    await windowManager.setSizeAlignment(tamanho, Alignment.bottomRight);
+    await windowManager.setSizeAlignment(conteudo, Alignment.bottomRight);
     return;
   }
-  // Monitor e janela em pixels de verdade.
-  final escala = janela.scaleFactor;
-  final w = tamanho.width * escala;
-  final h = tamanho.height * escala;
-  final margem = _kMargem * escala;
+  final sobraW = math.max(0.0, janela.frame.width - clienteFisico.width);
+  final sobraH = math.max(0.0, janela.frame.height - clienteFisico.height);
+  final w = (conteudo.width * dpr).ceilToDouble() + sobraW;
+  final h = (conteudo.height * dpr).ceilToDouble() + sobraH;
+  final margem = _kMargem * dpr;
   await windowManager.setBounds(
     Rect.fromLTWH(
       tela.visibleFrame.right - w - margem,
@@ -174,7 +181,7 @@ class _IzideskCartaoDeSuporteState extends State<IzideskCartaoDeSuporte>
   bool _confirmaEncerrar = false;
   Timer? _recolhe;
   Timer? _relogio;
-  Size? _tamanhoAtual;
+  bool _ajustando = false;
   bool _tinhaAtendimento = false;
   final Map<int, DateTime> _inicio = {};
 
@@ -262,20 +269,27 @@ class _IzideskCartaoDeSuporteState extends State<IzideskCartaoDeSuporte>
     return h > 0 ? '$h:${dois(m)}:${dois(r)}' : '${dois(m)}:${dois(r)}';
   }
 
-  /// Depois de desenhar: a janela fica do tamanho do cartão (ou da pílula).
+  /// Depois de desenhar: a área útil da janela fica do tamanho do cartão (ou da pílula). Compara
+  /// com a área útil de verdade a cada quadro, e corrige se não couber (ou sobrar).
   void _ajustaJanela() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted || _ajustando) return;
       final caixa = _medida.currentContext?.findRenderObject();
       if (caixa is! RenderBox || !caixa.hasSize) return;
-      final tamanho = caixa.size;
-      final atual = _tamanhoAtual;
-      if (atual != null &&
-          (atual.width - tamanho.width).abs() < 1 &&
-          (atual.height - tamanho.height).abs() < 1) {
+      final conteudo = caixa.size;
+      final vista = View.of(context);
+      final dpr = vista.devicePixelRatio;
+      final area = vista.physicalSize / dpr;
+      if ((conteudo.width - area.width).abs() < 0.5 &&
+          (conteudo.height - area.height).abs() < 0.5) {
         return;
       }
-      _tamanhoAtual = tamanho;
-      _posiciona(tamanho);
+      _ajustando = true;
+      try {
+        await _posiciona(conteudo, dpr, vista.physicalSize);
+      } finally {
+        _ajustando = false;
+      }
     });
   }
 
