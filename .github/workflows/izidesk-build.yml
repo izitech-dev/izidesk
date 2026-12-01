@@ -173,7 +173,19 @@ jobs:
         run: |
           python3 .\build.py --portable --flutter --skip-portable-pack --hwcodec --vram
           mv ./flutter/build/windows/x64/runner/Release ./rustdesk
-          Invoke-WebRequest -Uri https://github.com/rustdesk-org/rdev/releases/download/usbmmidd_v2/usbmmidd_v2.zip -OutFile usbmmidd_v2.zip
+          # O servidor de arquivos do GitHub às vezes recusa por um instante (01/12/2026: "jwt:expired",
+          # depois de 20 minutos de compilação). Tenta de novo antes de desistir.
+          $baixou = $false
+          for ($tentativa = 1; $tentativa -le 4 -and -not $baixou; $tentativa++) {
+            try {
+              Invoke-WebRequest -Uri https://github.com/rustdesk-org/rdev/releases/download/usbmmidd_v2/usbmmidd_v2.zip -OutFile usbmmidd_v2.zip
+              $baixou = $true
+            } catch {
+              Write-Host "Download do usbmmidd_v2 falhou (tentativa $tentativa): $($_.Exception.Message)"
+              Start-Sleep -Seconds (15 * $tentativa)
+            }
+          }
+          if (-not $baixou) { throw "Nao foi possivel baixar o usbmmidd_v2 depois de 4 tentativas." }
           Expand-Archive usbmmidd_v2.zip -DestinationPath .
           Remove-Item -Path usbmmidd_v2\Win32 -Recurse
           Remove-Item -Path "usbmmidd_v2\deviceinstaller64.exe", "usbmmidd_v2\deviceinstaller.exe", "usbmmidd_v2\usbmmidd.bat"
