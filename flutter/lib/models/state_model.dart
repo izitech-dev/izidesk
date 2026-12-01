@@ -79,7 +79,8 @@ class StateGlobal {
   setFullscreen(bool v, {bool procWnd = true}) {
     if (_fullscreen.value != v) {
       _fullscreen.value = v;
-      _showTabBar.value = !_fullscreen.value;
+      // IZIDESK Operador: a barra de abas do motor nunca volta; as abas são as do Console.
+      _showTabBar.value = !_fullscreen.value && !(isDesktop && bind.isOutgoingOnly());
       if (isWebDesktop) {
         procFullscreenWeb();
       } else {

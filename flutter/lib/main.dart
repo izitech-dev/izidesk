@@ -158,7 +158,14 @@ void runMainApp(bool startService) async {
     // Check the startup argument, if we successfully handle the argument, we keep the main window hidden.
     final handledByUniLinks = await initUniLinks();
     debugPrint("handled by uni links: $handledByUniLinks");
-    if (handledByUniLinks || handleUriLink(cmdArgs: kBootArgs)) {
+    if (bind.isOutgoingOnly()) {
+      // IZIDESK Operador: a janela principal do motor fica escondida. A janela do programa é
+      // a janela de sessão, que nasce com a aba "Nova Conexão" e junta as sessões em abas.
+      windowManager.hide();
+      if (!handledByUniLinks) {
+        await rustDeskWinManager.izideskAbreJanelaDoOperador();
+      }
+    } else if (handledByUniLinks || handleUriLink(cmdArgs: kBootArgs)) {
       windowManager.hide();
     } else {
       windowManager.show();

@@ -5,8 +5,11 @@ import 'dart:ui' as ui;
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/izidesk_operador_visual.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/desktop/pages/izidesk_operador_home.dart';
+import 'package:flutter_hbb/desktop/pages/izidesk_operador_janela.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/desktop/pages/remote_page.dart';
@@ -107,8 +110,104 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
       ));
       _update_remote_count();
     }
+    if (izideskOperador) {
+      // IZIDESK Operador: esta é a janela do programa. A barra de abas do motor dá lugar ao
+      // cabeçalho e às abas do Console; a janela nasce com a aba "Nova Conexão".
+      // (No construtor ainda não há `widget`: o número da janela vem dos parâmetros.)
+      _izideskIdDaJanela = params['windowId'] as int?;
+      stateGlobal.showTabBar.value = false;
+      izideskCarregaPreferencias();
+      tabController.onSelected = _izideskAoSelecionar;
+      if (peerId == null) _izideskAbreNovaConexao();
+    }
     tabController.onRemoved = (_, id) => onRemoveId(id);
     rustDeskWinManager.setMethodHandler(_remoteMethodHandler);
+  }
+
+  // ------------------------------------------------------------------ IZIDESK Operador
+  int _izideskContador = 0;
+  int? _izideskIdDaJanela;
+
+  void _izideskAoSelecionar(String id) {
+    final pagina = tabController.widget(id);
+    if (pagina is RemotePage) {
+      bind.setCurSessionId(sessionId: pagina.ffi.sessionId);
+      UnreadChatCountState.find(id).value = 0;
+    }
+    WindowController.fromWindowId(_izideskIdDaJanela ?? stateGlobal.windowId)
+        .setTitle(izideskTituloDaAba(id));
+  }
+
+  void _izideskAbreNovaConexao() {
+    _izideskContador++;
+    final chave = '$kIzideskPrefixoNovaConexao$_izideskContador';
+    tabController.add(TabInfo(
+      key: chave,
+      label: 'Nova Conexão',
+      selectedIcon: selectedIcon,
+      unselectedIcon: unselectedIcon,
+      onTabCloseButton: () => tabController.closeBy(chave),
+      page: IzideskOperadorHome(key: ValueKey(chave), chaveDaAba: chave),
+    ));
+    Future.delayed(Duration.zero, () => tabController.jumpToByKey(chave));
+  }
+
+  /// O X de uma aba. A de sessão confirma antes, porque o atendimento cai.
+  Future<void> _izideskFechaAba(String chave) async {
+    final pagina = tabController.widget(chave);
+    if (pagina is! RemotePage) {
+      tabController.closeBy(chave);
+      return;
+    }
+    final nome = izideskNomesDasSessoes[chave] ?? chave;
+    final confirmou = await pagina.ffi.dialogManager.show<bool>((setState, close, context) {
+      return CustomAlertDialog(
+        title: const Text('Encerrar o atendimento'),
+        content: Text('A tela de $nome fecha, e a Estação deixa de ser controlada.'),
+        actions: [
+          dialogButton('Cancelar', onPressed: close, isOutline: true),
+          dialogButton('Encerrar', onPressed: () => close(true)),
+        ],
+        onSubmit: () => close(true),
+        onCancel: close,
+      );
+    });
+    if (confirmou != true) return;
+    if (await desktopTryShowTabAuditDialogCloseCancelled(
+      id: chave,
+      tabController: tabController,
+    )) {
+      return;
+    }
+    tabController.closeBy(chave);
+  }
+
+  /// O X do cabeçalho: o mesmo caminho do botão de fechar do motor.
+  Future<void> _izideskFechaJanela() async {
+    final fecha = await handleWindowCloseButton();
+    if (fecha) {
+      Future.delayed(Duration.zero, () async {
+        await WindowController.fromWindowId(windowId()).close();
+      });
+    }
+  }
+
+  Future<bool> _izideskConfirmaFecharJanela(int sessoes) async {
+    final res = await gFFI.dialogManager.show<bool>((setState, close, context) {
+      return CustomAlertDialog(
+        title: const Text('Fechar o IZIDESK Operador'),
+        content: Text(sessoes == 1
+            ? 'O atendimento aberto vai cair.'
+            : 'Os $sessoes atendimentos abertos vão cair.'),
+        actions: [
+          dialogButton('Cancelar', onPressed: close, isOutline: true),
+          dialogButton('Fechar', onPressed: () => close(true)),
+        ],
+        onSubmit: () => close(true),
+        onCancel: close,
+      );
+    });
+    return res == true;
   }
 
   @override
@@ -117,21 +216,67 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
 
     if (!_isScreenRectSet) {
       Future.delayed(Duration.zero, () {
+        final tabs = tabController.state.value.tabs;
         restoreWindowPosition(
           WindowType.RemoteDesktop,
           windowId: windowId(),
-          peerId: tabController.state.value.tabs.isEmpty
+          peerId: tabs.isEmpty || izideskEhNovaConexao(tabs[0].key)
               ? null
-              : tabController.state.value.tabs[0].key,
+              : tabs[0].key,
           display: _display,
         );
       });
     }
+    if (izideskOperador) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        izideskMigraTemaAntigo();
+        if (!mounted) return;
+        final escalaDaJanela = MediaQuery.of(context).devicePixelRatio;
+        izideskResolveEscalaAuto(escalaDaJanela);
+        final tabs = tabController.state.value.tabs;
+        final selecionada = tabController.state.value.selected;
+        if (selecionada >= 0 && selecionada < tabs.length) {
+          WindowController.fromWindowId(windowId())
+              .setTitle(izideskTituloDaAba(tabs[selecionada].key));
+        }
+      });
+    }
+  }
+
+  /// IZIDESK Operador: o cabeçalho e as abas do Console em cima; embaixo, as páginas (a tela
+  /// "Nova Conexão" ou a sessão). Em tela cheia sobra só a página.
+  Widget _izideskConteudo(BuildContext context) {
+    return Column(
+      children: [
+        Obx(() => stateGlobal.fullscreen.isTrue
+            ? const SizedBox.shrink()
+            : IzideskMoldura(
+                controller: tabController,
+                aoNovaConexao: _izideskAbreNovaConexao,
+                aoFecharAba: _izideskFechaAba,
+                aoFecharJanela: _izideskFechaJanela,
+              )),
+        Expanded(
+          child: DesktopTab(
+            controller: tabController,
+            onWindowCloseButton: handleWindowCloseButton,
+            selectedBorderColor: MyTheme.accent,
+            pageViewBuilder: (pageView) => pageView,
+            labelGetter: DesktopTab.tablabelGetter,
+          ),
+        ),
+      ],
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final child = Scaffold(
+    final child = izideskOperador
+        ? Scaffold(
+            backgroundColor: IzCores.of(context).chao,
+            body: _izideskConteudo(context),
+          )
+        : Scaffold(
       backgroundColor: Theme.of(context).colorScheme.background,
       body: DesktopTab(
         controller: tabController,
@@ -360,6 +505,15 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
   }
 
   void onRemoveId(String id) async {
+    if (izideskOperador && tabController.state.value.tabs.isEmpty) {
+      // IZIDESK Operador: a janela nunca fica vazia; a última aba fechada volta a ser
+      // "Nova Conexão". Fechar a janela é pelo X do cabeçalho.
+      ConnectionTypeState.delete(id);
+      stateGlobal.relativeMouseModeState.remove(id);
+      Future.microtask(_izideskAbreNovaConexao);
+      _update_remote_count();
+      return;
+    }
     if (tabController.state.value.tabs.isEmpty) {
       // Keep calling until the window status is hidden.
       //
@@ -391,6 +545,26 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
   }
 
   Future<bool> handleWindowCloseButton() async {
+    if (izideskOperador) {
+      // As abas "Nova Conexão" não contam: só os atendimentos abertos pedem confirmação.
+      final sessoes = tabController.state.value.tabs
+          .where((tab) => tab.page is RemotePage)
+          .toList();
+      if (sessoes.isEmpty) {
+        tabController.clear();
+        return true;
+      }
+      if (sessoes.length == 1 &&
+          await desktopTryShowTabAuditDialogCloseCancelled(
+            id: sessoes[0].key,
+            tabController: tabController,
+          )) {
+        return false;
+      }
+      final fecha = await _izideskConfirmaFecharJanela(sessoes.length);
+      if (fecha) tabController.clear();
+      return fecha;
+    }
     final connLength = tabController.length;
     if (connLength == 1) {
       if (await desktopTryShowTabAuditDialogCloseCancelled(
@@ -437,6 +611,7 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
       final displays = args['displays'];
       final screenRect = parseParamScreenRect(args);
       final prePeerCount = tabController.length;
+      final jaExistia = tabController.state.value.tabs.any((tab) => tab.key == id);
       Future.delayed(Duration.zero, () async {
         if (stateGlobal.fullscreen.isTrue) {
           await WindowController.fromWindowId(windowId()).setFullscreen(false);
@@ -479,6 +654,17 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
           isSharedPassword: args['isSharedPassword'],
         ),
       ));
+      if (izideskOperador) {
+        // A sessão toma o lugar da aba "Nova Conexão" que a pediu, como no Console.
+        final aba = izideskAbaQuePediu.remove(id);
+        if (!jaExistia &&
+            aba != null &&
+            aba != id &&
+            tabController.state.value.tabs.any((tab) => tab.key == aba)) {
+          tabController.closeBy(aba);
+          tabController.jumpToByKey(id);
+        }
+      }
     } else if (call.method == kWindowDisableGrabKeyboard) {
       // ???
     } else if (call.method == "onDestroy") {
@@ -501,12 +687,15 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
       }
       return jumpOk;
     } else if (call.method == kWindowEventGetRemoteList) {
+      // Só as sessões: as abas "Nova Conexão" do IZIDESK Operador não são Estações.
       return tabController.state.value.tabs
+          .where((e) => e.page is RemotePage)
           .map((e) => e.key)
           .toList()
           .join(',');
     } else if (call.method == kWindowEventGetSessionIdList) {
       return tabController.state.value.tabs
+          .where((e) => e.page is RemotePage)
           .map((e) => '${e.key},${(e.page as RemotePage).ffi.sessionId}')
           .toList()
           .join(';');
@@ -530,8 +719,12 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
         tabController.closeBy(id);
       }
     } else if (call.method == kWindowEventRemoteWindowCoords) {
-      final remotePage =
-          tabController.state.value.selectedTabInfo.page as RemotePage;
+      final paginaSelecionada = tabController.state.value.selectedTabInfo.page;
+      if (paginaSelecionada is! RemotePage) {
+        _update_remote_count();
+        return null;
+      }
+      final remotePage = paginaSelecionada;
       final ffi = remotePage.ffi;
       final displayRect = ffi.ffiModel.displaysRect();
       if (displayRect != null) {

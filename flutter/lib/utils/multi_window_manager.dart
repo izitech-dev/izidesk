@@ -271,6 +271,25 @@ class RustDeskMultiWindowManager {
     return _newSession(openInTabs, type, methodName, remoteId, windows, msg);
   }
 
+  /// IZIDESK Operador: a janela do programa é a janela de sessão do motor, que nasce com a aba
+  /// "Nova Conexão". Se ela já existe, volta para a frente. Chamado na janela principal.
+  Future<void> izideskAbreJanelaDoOperador() async {
+    if (_remoteDesktopWindows.isNotEmpty) {
+      final windowId = _remoteDesktopWindows.first;
+      final controller = WindowController.fromWindowId(windowId);
+      await controller.show();
+      await controller.focus();
+      await registerActiveWindow(windowId);
+      return;
+    }
+    final msg = jsonEncode({
+      'type': WindowType.RemoteDesktop.index,
+      'izidesk_inicio': true,
+    });
+    await newSessionWindow(WindowType.RemoteDesktop, 'IZIDESK Operador', msg,
+        _remoteDesktopWindows, false);
+  }
+
   Future<MultiWindowCallResult> newRemoteDesktop(
     String remoteId, {
     String? password,

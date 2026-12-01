@@ -1,0 +1,360 @@
+// IZIDESK Operador — o que a janela do programa, a tela de conexão e a barra da sessão
+// compartilham: as cores da fundação da Plataforma (claro e escuro), os ícones, a escala de
+// exibição e o tema.
+//
+// Tudo isto vive na janela do programa (a janela de sessão do motor), que guarda as abas
+// "Nova Conexão" e as sessões. Amostras aprovadas: docs/amostras/conectar-console-v1 e
+// docs/amostras/barra-da-sessao-v1.
+
+import 'dart:convert';
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/desktop/pages/izidesk_operador_icones.dart';
+import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:flutter_hbb/utils/multi_window_manager.dart';
+import 'package:flutter_svg/flutter_svg.dart';
+import 'package:get/get.dart';
+
+/// A edição Operador do programa: só conecta para fora.
+bool get izideskOperador => isDesktop && bind.isOutgoingOnly();
+
+/// As cores da fundação da Plataforma.
+class IzCores {
+  final Color chao, surf, surf2, surf3, linha, linha2, texto, texto2, apagado, fraco;
+  final Color ciano, cianoTinta, cianoSuave, ok, okSuave, ruim, ruimSuave, sombra, quieto;
+  const IzCores({
+    required this.chao,
+    required this.surf,
+    required this.surf2,
+    required this.surf3,
+    required this.linha,
+    required this.linha2,
+    required this.texto,
+    required this.texto2,
+    required this.apagado,
+    required this.fraco,
+    required this.ciano,
+    required this.cianoTinta,
+    required this.cianoSuave,
+    required this.ok,
+    required this.okSuave,
+    required this.ruim,
+    required this.ruimSuave,
+    required this.sombra,
+    required this.quieto,
+  });
+
+  static const IzCores claro = IzCores(
+    chao: Color(0xFFF1F5FA),
+    surf: Color(0xFFFFFFFF),
+    surf2: Color(0xFFF7F9FC),
+    surf3: Color(0xFFEEF3F9),
+    linha: Color(0x1F1E3E66),
+    linha2: Color(0x381E3E66),
+    texto: Color(0xFF0B1B33),
+    texto2: Color(0xFF33476A),
+    apagado: Color(0xFF55688A),
+    fraco: Color(0xFF566A8E),
+    ciano: Color(0xFF0E7490),
+    cianoTinta: Color(0xFFF0FAFC),
+    cianoSuave: Color(0x1A0E7490),
+    ok: Color(0xFF047857),
+    okSuave: Color(0x17047857),
+    ruim: Color(0xFFBE1B1B),
+    ruimSuave: Color(0x14D01F1F),
+    sombra: Color(0x331E3E66),
+    quieto: Color(0x0D1E3E66),
+  );
+
+  static const IzCores escuro = IzCores(
+    chao: Color(0xFF020812),
+    surf: Color(0xFF081326),
+    surf2: Color(0xFF0D1B36),
+    surf3: Color(0xFF10213F),
+    linha: Color(0x1AB4CDF0),
+    linha2: Color(0x33B4CDF0),
+    texto: Color(0xFFEAF1FA),
+    texto2: Color(0xFFC3D1E6),
+    apagado: Color(0xFF8FA3BF),
+    fraco: Color(0xFF7189AE),
+    ciano: Color(0xFF22D3EE),
+    cianoTinta: Color(0xFF020617),
+    cianoSuave: Color(0x2422D3EE),
+    ok: Color(0xFF34D399),
+    okSuave: Color(0x2134D399),
+    ruim: Color(0xFFF87171),
+    ruimSuave: Color(0x21F87171),
+    sombra: Color(0x99000000),
+    quieto: Color(0x0DB4CDF0),
+  );
+
+  static bool escuroEm(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark;
+
+  static IzCores of(BuildContext context) => escuroEm(context) ? escuro : claro;
+}
+
+const Color kIzDourado = Color(0xFFD9A441);
+const Color kIzDouradoEscuro = Color(0xFFB8860B);
+
+TextStyle izTexto(double tamanho, Color cor,
+    {FontWeight w = FontWeight.w400, double? lh, double ls = 0, bool mono = false}) {
+  return TextStyle(
+    fontFamily: mono ? 'Cascadia Mono' : 'Segoe UI Variable Text',
+    fontFamilyFallback: mono ? const ['Consolas'] : const ['Segoe UI'],
+    fontSize: tamanho,
+    fontWeight: w,
+    color: cor,
+    height: lh == null ? null : lh / tamanho,
+    letterSpacing: ls,
+    decoration: TextDecoration.none,
+  );
+}
+
+/// Um ícone da Plataforma, em traço, na cor pedida.
+Widget izIcone(String nome, double tamanho, Color cor, {bool cheio = false}) {
+  final corpo = kIzideskIcones[nome] ?? '';
+  return SvgPicture.string(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" '
+    'fill="${cheio ? '#000000' : 'none'}" stroke="#000000" stroke-width="2" '
+    'stroke-linecap="round" stroke-linejoin="round">$corpo</svg>',
+    width: tamanho,
+    height: tamanho,
+    colorFilter: ColorFilter.mode(cor, BlendMode.srcIn),
+  );
+}
+
+/// O brasão da IZITECH: o mesmo desenho do Console da Plataforma.
+const String kIzBrasao =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 860">'
+    '<g fill="#000000" stroke="#000000" stroke-linejoin="round" stroke-linecap="round">'
+    '<polygon stroke="none" points="40,32 40,146 276,146 276,676 418,803 430,690 430,146 548,146 662,32"/>'
+    '<path stroke="none" d="M690 352 A327.8 327.8 0 0 1 539 790 L473 790 A459.0 459.0 0 0 0 690 352 Z"/>'
+    '<polyline fill="none" stroke-width="34" points="775,48 525,290 525,640 478,688"/>'
+    '<circle stroke="none" cx="775" cy="48" r="46"/>'
+    '<polyline fill="none" stroke-width="34" points="752,258 608,358 608,478"/>'
+    '<circle fill="none" stroke-width="21" cx="783" cy="228" r="34"/>'
+    '<circle fill="none" stroke-width="22" cx="611" cy="524" r="33"/></g></svg>';
+
+/// Uma área clicável que sabe quando o mouse está sobre ela.
+class IzSobre extends StatefulWidget {
+  final VoidCallback? aoTocar;
+  final Widget Function(bool sobre) builder;
+  const IzSobre({Key? key, required this.aoTocar, required this.builder})
+      : super(key: key);
+
+  @override
+  State<IzSobre> createState() => _IzSobreState();
+}
+
+class _IzSobreState extends State<IzSobre> {
+  bool _sobre = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: widget.aoTocar == null ? MouseCursor.defer : SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _sobre = true),
+      onExit: (_) => setState(() => _sobre = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.aoTocar,
+        child: widget.builder(_sobre),
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------- as abas da janela
+
+/// A chave das abas "Nova Conexão". As outras abas são sessões, pela ID do motor.
+const String kIzideskPrefixoNovaConexao = 'izidesk-nova-';
+
+bool izideskEhNovaConexao(String chave) => chave.startsWith(kIzideskPrefixoNovaConexao);
+
+/// O nome de cada sessão aberta (pela ID do motor), dado pela tela de conexão.
+final Map<String, String> izideskNomesDasSessoes = {};
+
+/// Qual aba "Nova Conexão" pediu cada sessão: ela é trocada pela sessão quando a sessão abre.
+final Map<String, String> izideskAbaQuePediu = {};
+
+String izideskTituloDaAba(String chave) {
+  if (izideskEhNovaConexao(chave)) return 'IZIDESK Operador';
+  final nome = izideskNomesDasSessoes[chave];
+  return '${nome == null || nome.isEmpty ? chave : nome} · IZIDESK Operador';
+}
+
+// ---------------------------------------------------------------- preferências deste computador
+
+const String _kChaveDasMiniaturas = 'izidesk-operador-miniaturas-ocultas';
+const String _kChaveDaEscala = 'izidesk-operador-escala';
+const String _kChaveDaEscalaAuto = 'izidesk-operador-escala-auto';
+const String _kChaveDoTemaAntigo = 'izidesk-operador-tema';
+
+/// O olho do cabeçalho: as miniaturas são áreas de trabalho de clientes.
+final ValueNotifier<bool> izideskMiniaturasOcultas = ValueNotifier<bool>(false);
+
+/// A escala do cabeçalho, das abas e da tela de conexão (a tela da Estação não muda).
+final ValueNotifier<double> izideskEscala = ValueNotifier<double>(1.0);
+
+/// A escolha feita: 'auto', '100', '90', '80' ou '75' (as mesmas da Plataforma).
+final ValueNotifier<String> izideskEscalaEscolhida = ValueNotifier<String>('auto');
+
+/// O valor que o Auto encontrou neste monitor (em %).
+final ValueNotifier<int> izideskEscalaAuto = ValueNotifier<int>(100);
+
+const List<String> kIzideskEscalas = ['auto', '100', '90', '80', '75'];
+
+String izideskRotuloDaEscala(String escolha) {
+  if (escolha == 'auto') return 'Auto (${izideskEscalaAuto.value}%)';
+  return '$escolha%';
+}
+
+void _aplicaEscala() {
+  final escolha = izideskEscalaEscolhida.value;
+  final porcento =
+      escolha == 'auto' ? izideskEscalaAuto.value : (int.tryParse(escolha) ?? 100);
+  izideskEscala.value = math.max(50, math.min(100, porcento)) / 100.0;
+}
+
+/// Lê as preferências guardadas neste computador. Chamado quando a janela do programa abre.
+void izideskCarregaPreferencias() {
+  try {
+    izideskMiniaturasOcultas.value =
+        bind.mainGetLocalOption(key: _kChaveDasMiniaturas) == 'Y';
+    final escolha = bind.mainGetLocalOption(key: _kChaveDaEscala);
+    izideskEscalaEscolhida.value = kIzideskEscalas.contains(escolha) ? escolha : 'auto';
+    final auto = int.tryParse(bind.mainGetLocalOption(key: _kChaveDaEscalaAuto));
+    if (auto != null && auto >= 50 && auto <= 100) izideskEscalaAuto.value = auto;
+  } catch (_) {
+    // Sem as preferências, valem os padrões.
+  }
+  _aplicaEscala();
+}
+
+Future<void> izideskAlternaMiniaturas() async {
+  izideskMiniaturasOcultas.value = !izideskMiniaturasOcultas.value;
+  try {
+    await bind.mainSetLocalOption(
+        key: _kChaveDasMiniaturas, value: izideskMiniaturasOcultas.value ? 'Y' : '');
+  } catch (_) {}
+}
+
+Future<void> izideskEscolheEscala(String escolha) async {
+  if (!kIzideskEscalas.contains(escolha)) return;
+  izideskEscalaEscolhida.value = escolha;
+  _aplicaEscala();
+  try {
+    await bind.mainSetLocalOption(key: _kChaveDaEscala, value: escolha == 'auto' ? '' : escolha);
+  } catch (_) {}
+}
+
+/// Os monitores que a Plataforma já validou, com a escala que cada um pede
+/// (`src/lib/display-scale.ts` da 2.0). Monitor que não casa fica em 100%.
+const List<List<int>> _kCenariosDaEscala = [
+  // largura, altura, escala do Windows (%), escala (%)
+  [1920, 1080, 100, 90],
+  [1920, 1080, 125, 75],
+  [1366, 768, 100, 67],
+];
+
+int izideskEscalaParaMonitor(double largura, double altura, double escalaDoWindows) {
+  final windows = (escalaDoWindows * 100).round();
+  for (final c in _kCenariosDaEscala) {
+    if ((c[0] - largura).abs() <= 2 && (c[1] - altura).abs() <= 2 && (c[2] - windows).abs() <= 2) {
+      return c[3];
+    }
+  }
+  return 100;
+}
+
+/// O Auto: pergunta à janela principal a lista de monitores (em pixels de verdade) e usa o
+/// monitor com a escala do Windows em que esta janela está.
+Future<void> izideskResolveEscalaAuto(double escalaDaJanela) async {
+  try {
+    final r = await rustDeskWinManager.call(WindowType.Main, kWindowGetScreenList, '');
+    final telas = jsonDecode(r.result as String) as List<dynamic>;
+    Map<String, dynamic>? escolhida;
+    for (final t in telas) {
+      if (t is! Map) continue;
+      final fator = (t['scaleFactor'] as num?)?.toDouble() ?? 1.0;
+      if ((fator - escalaDaJanela).abs() < 0.02) {
+        escolhida = Map<String, dynamic>.from(t);
+        break;
+      }
+    }
+    if (escolhida == null && telas.isNotEmpty && telas.first is Map) {
+      escolhida = Map<String, dynamic>.from(telas.first as Map);
+    }
+    if (escolhida == null) return;
+    final quadro = escolhida['frame'] as Map;
+    final largura = ((quadro['r'] as num) - (quadro['l'] as num)).toDouble();
+    final altura = ((quadro['b'] as num) - (quadro['t'] as num)).toDouble();
+    final fator = (escolhida['scaleFactor'] as num?)?.toDouble() ?? escalaDaJanela;
+    final auto = izideskEscalaParaMonitor(largura, altura, fator);
+    izideskEscalaAuto.value = auto;
+    _aplicaEscala();
+    await bind.mainSetLocalOption(key: _kChaveDaEscalaAuto, value: '$auto');
+  } catch (_) {
+    // Sem a lista de monitores, fica o último valor que o Auto achou.
+  }
+}
+
+// ---------------------------------------------------------------- tema
+
+/// O tema do programa é o do motor: troca aqui, vale para a barra, os menus e os diálogos.
+Future<void> izideskTrocaTema(BuildContext context) async {
+  final novo = IzCores.escuroEm(context) ? ThemeMode.light : ThemeMode.dark;
+  Get.changeThemeMode(novo);
+  try {
+    await bind.mainSetLocalOption(key: kCommConfKeyTheme, value: novo.toShortString());
+  } catch (_) {}
+}
+
+/// A primeira versão do Operador guardava o tema numa chave própria. Uma vez só.
+void izideskMigraTemaAntigo() {
+  try {
+    if (bind.mainGetLocalOption(key: _kChaveDoTemaAntigo) == 'escuro') {
+      bind.mainSetLocalOption(key: _kChaveDoTemaAntigo, value: '');
+      bind.mainSetLocalOption(key: kCommConfKeyTheme, value: ThemeMode.dark.toShortString());
+      Get.changeThemeMode(ThemeMode.dark);
+    }
+  } catch (_) {}
+}
+
+// ---------------------------------------------------------------- escala de exibição
+
+/// Desenha o filho como se a área fosse 1/z maior e o reduz para caber: tudo fica na escala z,
+/// como o zoom da Plataforma. Clique, foco e menus continuam no lugar certo.
+class IzideskEscalaDaTela extends StatelessWidget {
+  final double z;
+  final Widget child;
+  const IzideskEscalaDaTela({Key? key, required this.z, required this.child})
+      : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    if ((z - 1.0).abs() < 0.001) return child;
+    return LayoutBuilder(builder: (context, limites) {
+      final largura = limites.maxWidth / z;
+      final altura = limites.maxHeight / z;
+      return ClipRect(
+        child: OverflowBox(
+          alignment: Alignment.topLeft,
+          minWidth: largura,
+          maxWidth: largura,
+          minHeight: altura,
+          maxHeight: altura,
+          child: Transform.scale(
+            scale: z,
+            alignment: Alignment.topLeft,
+            child: SizedBox(width: largura, height: altura, child: child),
+          ),
+        ),
+      );
+    });
+  }
+}

@@ -3,6 +3,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common/izidesk_operador_visual.dart';
 import 'package:flutter_hbb/common/widgets/audio_input.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/display.dart';
@@ -162,16 +163,113 @@ Alignment _alignmentForEdge(_ToolbarEdge edge, double fraction) {
 // The drag handle hangs off the side of the toolbar facing away from the
 // docked edge, so the icons themselves sit flush against that edge.
 BorderRadius _collapseHandleBorderRadius(_ToolbarEdge edge) {
-  const r = Radius.circular(5);
+  final r = Radius.circular(izideskOperador ? 10 : 5);
   switch (edge) {
     case _ToolbarEdge.top:
-      return const BorderRadius.vertical(bottom: r);
+      return BorderRadius.vertical(bottom: r);
     case _ToolbarEdge.bottom:
-      return const BorderRadius.vertical(top: r);
+      return BorderRadius.vertical(top: r);
     case _ToolbarEdge.left:
-      return const BorderRadius.horizontal(right: r);
+      return BorderRadius.horizontal(right: r);
     case _ToolbarEdge.right:
-      return const BorderRadius.horizontal(left: r);
+      return BorderRadius.horizontal(left: r);
+  }
+}
+
+// ---------------------------------------------------------------- IZIDESK Operador
+// A barra com os ícones e as cores da Plataforma (amostra aprovada em 01/12/2026,
+// docs/amostras/barra-da-sessao-v1). As funções, a ordem e as dicas são as do motor.
+
+const Map<String, String> _kIzideskIconeDoBotao = {
+  'assets/pinned.svg': 'fixar',
+  'assets/unpinned.svg': 'solta',
+  'assets/actions_mobile.svg': 'celular',
+  'assets/display_switcher.svg': 'trocaTela',
+  'assets/screen.svg': 'monitor',
+  'assets/actions.svg': 'raio',
+  'assets/display.svg': 'exibicao',
+  'assets/keyboard_mouse.svg': 'teclado',
+  'assets/chat.svg': 'chat',
+  'assets/message_24dp_5F6368.svg': 'mensagem',
+  'assets/voice_call.svg': 'telefone',
+  'assets/call_wait.svg': 'chamando',
+  'assets/rec.svg': 'gravar',
+  'assets/close.svg': 'fechar',
+};
+
+/// O botão da barra no IZIDESK Operador: o ícone sobre a barra e o fundo só ao passar o mouse.
+/// O estado fica no botão: fixada em ciano, gravando ou em chamada em vermelho, Fechar em vermelho.
+class _IzAparencia {
+  final Widget icone;
+  final Color fundo;
+  const _IzAparencia(this.icone, this.fundo);
+
+  static _IzAparencia de(BuildContext context, String nome, Color cor, bool sobre) {
+    final c = IzCores.of(context);
+    final vermelho =
+        cor == _ToolbarTheme.redColor || cor == _ToolbarTheme.hoverRedColor;
+    final Color tinta;
+    final Color fundo;
+    if (nome == 'fechar') {
+      tinta = c.ruim;
+      fundo = sobre ? c.ruimSuave : Colors.transparent;
+    } else if (vermelho) {
+      tinta = c.ruim;
+      fundo = c.ruimSuave;
+    } else if (nome == 'fixar') {
+      tinta = c.ciano;
+      fundo = c.cianoSuave;
+    } else {
+      tinta = sobre ? c.texto : c.texto2;
+      fundo = sobre ? c.surf3 : Colors.transparent;
+    }
+    return _IzAparencia(izIcone(nome, 18, tinta), fundo);
+  }
+}
+
+/// Os botões com desenho próprio (as telas, com o número) mantêm o fundo cheio: o azul do
+/// motor vira o ciano da Plataforma.
+Color _izCorCheia(BuildContext context, Color cor) {
+  if (cor == _ToolbarTheme.blueColor) return const Color(0xFF0E7490);
+  if (cor == _ToolbarTheme.hoverBlueColor) return const Color(0xFF0B5F76);
+  return cor;
+}
+
+Widget _izSeparador(BuildContext context, bool horizontal) {
+  return Container(
+    width: horizontal ? 1 : 20,
+    height: horizontal ? 20 : 1,
+    margin: horizontal
+        ? const EdgeInsets.symmetric(horizontal: 4)
+        : const EdgeInsets.symmetric(vertical: 4),
+    color: IzCores.of(context).linha2,
+  );
+}
+
+/// A barra fica a 6 pontos da borda em que está presa.
+EdgeInsets _izMargemDaBorda(_ToolbarEdge edge) {
+  switch (edge) {
+    case _ToolbarEdge.top:
+      return const EdgeInsets.only(top: 6);
+    case _ToolbarEdge.bottom:
+      return const EdgeInsets.only(bottom: 6);
+    case _ToolbarEdge.left:
+      return const EdgeInsets.only(left: 6);
+    case _ToolbarEdge.right:
+      return const EdgeInsets.only(right: 6);
+  }
+}
+
+String _izSetaDaAlca(_ToolbarEdge edge, bool recolhida) {
+  switch (edge) {
+    case _ToolbarEdge.top:
+      return recolhida ? 'setaBaixo' : 'setaCima';
+    case _ToolbarEdge.bottom:
+      return recolhida ? 'setaCima' : 'setaBaixo';
+    case _ToolbarEdge.left:
+      return recolhida ? 'setaDir' : 'setaEsq';
+    case _ToolbarEdge.right:
+      return recolhida ? 'setaEsq' : 'setaDir';
   }
 }
 
@@ -803,7 +901,11 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
   Widget _buildToolbar(
       BuildContext context, _ToolbarEdge edge, bool isHorizontal) {
     final List<Widget> toolbarItems = [];
+    final operador = izideskOperador;
     toolbarItems.add(_PinMenu(state: widget.state));
+    // IZIDESK Operador: os botões em grupos (fixar | tela, ações, exibição, teclado |
+    // chat, voz, gravação | fechar), separados por um traço.
+    if (operador) toolbarItems.add(_izSeparador(context, isHorizontal));
     toolbarItems.add(Obx(() {
       final privacyModeState = PrivacyModeState.find(widget.id);
       if ((privacyModeState.isEmpty ||
@@ -846,11 +948,13 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
     if (widget.ffi.connType == ConnType.defaultConn) {
       toolbarItems.add(_KeyboardMenu(id: widget.id, ffi: widget.ffi));
     }
+    if (operador) toolbarItems.add(_izSeparador(context, isHorizontal));
     toolbarItems.add(_ChatMenu(id: widget.id, ffi: widget.ffi));
     if (!isWeb) {
       toolbarItems.add(_VoiceCallMenu(id: widget.id, ffi: widget.ffi));
     }
     if (!isWeb) toolbarItems.add(_RecordMenu());
+    if (operador) toolbarItems.add(_izSeparador(context, isHorizontal));
     toolbarItems.add(_CloseMenu(id: widget.id, ffi: widget.ffi));
     final toolbarBorderRadius = BorderRadius.all(Radius.circular(4.0));
     // innerAxis: how the toolbar icons themselves flow.
@@ -861,7 +965,9 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
     final spacer = isHorizontal
         ? SizedBox(width: _ToolbarTheme.buttonHMargin * 2)
         : SizedBox(height: _ToolbarTheme.buttonHMargin * 2);
-    final toolbarMaterial = Material(
+    final Widget toolbarMaterial = operador
+        ? _izBarra(context, innerAxis, toolbarItems)
+        : Material(
       elevation: _ToolbarTheme.elevation,
       shadowColor: MyTheme.color(context).shadow,
       borderRadius: toolbarBorderRadius,
@@ -896,10 +1002,43 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
     final children = (edge == _ToolbarEdge.top || edge == _ToolbarEdge.left)
         ? [toolbarMaterial, handle]
         : [handle, toolbarMaterial];
-    return Flex(
+    final barraComAlca = Flex(
       direction: outerAxis,
       mainAxisSize: MainAxisSize.min,
       children: children,
+    );
+    if (!operador) return barraComAlca;
+    return Padding(padding: _izMargemDaBorda(edge), child: barraComAlca);
+  }
+
+  /// IZIDESK Operador: a barra no fundo da Plataforma, com a borda e o raio da amostra.
+  Widget _izBarra(BuildContext context, Axis innerAxis, List<Widget> itens) {
+    final c = IzCores.of(context);
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: c.surf,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: c.linha2, width: 1),
+        boxShadow: const [
+          BoxShadow(
+              color: Color(0xA6020812),
+              blurRadius: 30,
+              spreadRadius: -14,
+              offset: Offset(0, 14)),
+        ],
+      ),
+      child: SingleChildScrollView(
+        scrollDirection: innerAxis,
+        child: Theme(
+          data: themeData(),
+          child: Flex(
+            direction: innerAxis,
+            mainAxisSize: MainAxisSize.min,
+            children: itens,
+          ),
+        ),
+      ),
     );
   }
 
@@ -926,8 +1065,10 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
         elevation: MaterialStatePropertyAll(0),
         shape: MaterialStatePropertyAll(BeveledRectangleBorder()),
       ).copyWith(
-              backgroundColor:
-                  Theme.of(context).menuBarTheme.style?.backgroundColor)),
+              // IZIDESK Operador: o fundo é o da barra; cada botão não pinta o seu.
+              backgroundColor: izideskOperador
+                  ? const MaterialStatePropertyAll<Color?>(Colors.transparent)
+                  : Theme.of(context).menuBarTheme.style?.backgroundColor)),
     );
   }
 }
@@ -3057,16 +3198,29 @@ class _IconMenuButtonState extends State<_IconMenuButton> {
   @override
   Widget build(BuildContext context) {
     assert(widget.assetName != null || widget.icon != null);
-    final icon = widget.icon ??
+    final operador = izideskOperador;
+    final nomeIz = operador && widget.icon == null
+        ? _kIzideskIconeDoBotao[widget.assetName]
+        : null;
+    final aparencia =
+        nomeIz == null ? null : _IzAparencia.de(context, nomeIz, widget.color, hover);
+    final icon = aparencia?.icone ??
+        widget.icon ??
         SvgPicture.asset(
           widget.assetName!,
           colorFilter: ColorFilter.mode(Colors.white, BlendMode.srcIn),
           width: _ToolbarTheme.buttonSize,
           height: _ToolbarTheme.buttonSize,
         );
+    final Color fundo = aparencia?.fundo ??
+        (operador
+            ? _izCorCheia(context, hover ? widget.hoverColor : widget.color)
+            : (hover ? widget.hoverColor : widget.color));
+    final double tamanho = operador ? 34.0 : _ToolbarTheme.buttonSize;
+    final double raio = operador ? 10.0 : _ToolbarTheme.iconRadius;
     var button = SizedBox(
-      width: widget.width ?? _ToolbarTheme.buttonSize,
-      height: _ToolbarTheme.buttonSize,
+      width: widget.width ?? tamanho,
+      height: tamanho,
       child: MenuItemButton(
           style: ButtonStyle(
               backgroundColor: MaterialStatePropertyAll(Colors.transparent),
@@ -3082,15 +3236,14 @@ class _IconMenuButtonState extends State<_IconMenuButton> {
                 type: MaterialType.transparency,
                 child: Ink(
                     decoration: BoxDecoration(
-                      borderRadius:
-                          BorderRadius.circular(_ToolbarTheme.iconRadius),
-                      color: hover ? widget.hoverColor : widget.color,
+                      borderRadius: BorderRadius.circular(raio),
+                      color: fundo,
                     ),
-                    child: icon)),
+                    child: aparencia == null ? icon : Center(child: icon))),
           )),
     ).marginSymmetric(
-        horizontal: widget.hMargin ?? _ToolbarTheme.buttonHMargin,
-        vertical: widget.vMargin ?? _ToolbarTheme.buttonVMargin);
+        horizontal: widget.hMargin ?? (operador ? 1.0 : _ToolbarTheme.buttonHMargin),
+        vertical: widget.vMargin ?? (operador ? 0.0 : _ToolbarTheme.buttonVMargin));
     button = Tooltip(
       message: translate(widget.tooltip),
       child: button,
@@ -3142,16 +3295,28 @@ class _IconSubmenuButtonState extends State<_IconSubmenuButton> {
   @override
   Widget build(BuildContext context) {
     assert(widget.svg != null || widget.icon != null);
-    final icon = widget.icon ??
+    final operador = izideskOperador;
+    final nomeIz =
+        operador && widget.icon == null ? _kIzideskIconeDoBotao[widget.svg] : null;
+    final aparencia =
+        nomeIz == null ? null : _IzAparencia.de(context, nomeIz, widget.color, hover);
+    final icon = aparencia?.icone ??
+        widget.icon ??
         SvgPicture.asset(
           widget.svg!,
           colorFilter: ColorFilter.mode(Colors.white, BlendMode.srcIn),
           width: _ToolbarTheme.buttonSize,
           height: _ToolbarTheme.buttonSize,
         );
+    final Color fundo = aparencia?.fundo ??
+        (operador
+            ? _izCorCheia(context, hover ? widget.hoverColor : widget.color)
+            : (hover ? widget.hoverColor : widget.color));
+    final double tamanho = operador ? 34.0 : _ToolbarTheme.buttonSize;
+    final double raio = operador ? 10.0 : _ToolbarTheme.iconRadius;
     final button = SizedBox(
-        width: widget.width ?? _ToolbarTheme.buttonSize,
-        height: _ToolbarTheme.buttonSize,
+        width: widget.width ?? tamanho,
+        height: tamanho,
         child: SubmenuButton(
             menuStyle:
                 widget.menuStyle ?? _ToolbarTheme.defaultMenuStyle(context),
@@ -3165,19 +3330,18 @@ class _IconSubmenuButtonState extends State<_IconSubmenuButton> {
                     type: MaterialType.transparency,
                     child: Ink(
                         decoration: BoxDecoration(
-                          borderRadius:
-                              BorderRadius.circular(_ToolbarTheme.iconRadius),
-                          color: hover ? widget.hoverColor : widget.color,
+                          borderRadius: BorderRadius.circular(raio),
+                          color: fundo,
                         ),
-                        child: icon))),
+                        child: aparencia == null ? icon : Center(child: icon)))),
             menuChildren: widget
                 .menuChildrenGetter(this)
                 .map((e) => _buildPointerTrackWidget(e, widget.ffi))
                 .toList()));
     return MenuBar(children: [
       button.marginSymmetric(
-          horizontal: _ToolbarTheme.buttonHMargin,
-          vertical: _ToolbarTheme.buttonVMargin)
+          horizontal: operador ? 1.0 : _ToolbarTheme.buttonHMargin,
+          vertical: operador ? 0.0 : _ToolbarTheme.buttonVMargin)
     ]);
   }
 }
@@ -3528,11 +3692,20 @@ class _DraggableShowHideState extends State<_DraggableShowHide> {
         // floats away from the top while dragging and the toolbar looks
         // unmoored. When multi-edge is on we need 2D drag for snap-to-edge.
         axis: widget.multiEdgeEnabled ? null : Axis.horizontal,
-        child: Icon(
-          widget.isHorizontal ? Icons.drag_indicator : Icons.drag_handle,
-          size: 20,
-          color: MyTheme.color(context).drag_indicator,
-        ),
+        child: izideskOperador
+            ? SizedBox(
+                width: 24,
+                height: 20,
+                child: Center(
+                  child: izIcone(widget.isHorizontal ? 'alcaV' : 'alcaH', 15,
+                      IzCores.of(context).apagado),
+                ),
+              )
+            : Icon(
+                widget.isHorizontal ? Icons.drag_indicator : Icons.drag_handle,
+                size: 20,
+                color: MyTheme.color(context).drag_indicator,
+              ),
         feedback: widget,
         onDragStarted: () {
           widget.markDragEpoch();
@@ -3562,6 +3735,14 @@ class _DraggableShowHideState extends State<_DraggableShowHide> {
     );
     final isFullscreen = stateGlobal.fullscreen;
     const double iconSize = 20;
+    // IZIDESK Operador: a alça com os ícones da Plataforma.
+    final operador = izideskOperador;
+    final cores = IzCores.of(context);
+    Widget izAlca(String nome) => SizedBox(
+          width: 24,
+          height: 20,
+          child: Center(child: izIcone(nome, 15, cores.apagado)),
+        );
 
     buttonWrapper(VoidCallback? onPressed, Widget child,
         {Color hoverColor = _ToolbarTheme.blueColor}) {
@@ -3572,7 +3753,8 @@ class _DraggableShowHideState extends State<_DraggableShowHide> {
         style: buttonStyle.copyWith(
           backgroundColor: MaterialStateProperty.resolveWith((states) {
             if (states.contains(MaterialState.hovered)) {
-              return (bgColor ?? hoverColor).withOpacity(0.15);
+              return (bgColor ?? (operador ? cores.ciano : hoverColor))
+                  .withOpacity(0.15);
             }
             return bgColor;
           }),
@@ -3596,12 +3778,14 @@ class _DraggableShowHideState extends State<_DraggableShowHide> {
               Tooltip(
                 message: translate(
                     isFullscreen.isTrue ? 'Exit Fullscreen' : 'Fullscreen'),
-                child: Icon(
-                  isFullscreen.isTrue
-                      ? Icons.fullscreen_exit
-                      : Icons.fullscreen,
-                  size: iconSize,
-                ),
+                child: operador
+                    ? izAlca(isFullscreen.isTrue ? 'saiTelaCheia' : 'telaCheia')
+                    : Icon(
+                        isFullscreen.isTrue
+                            ? Icons.fullscreen_exit
+                            : Icons.fullscreen,
+                        size: iconSize,
+                      ),
               ),
             )),
         if (!isMacOS && !isWebDesktop)
@@ -3611,10 +3795,12 @@ class _DraggableShowHideState extends State<_DraggableShowHide> {
                   widget.setMinimize,
                   Tooltip(
                     message: translate('Minimize'),
-                    child: Icon(
-                      Icons.remove,
-                      size: iconSize,
-                    ),
+                    child: operador
+                        ? izAlca('minimizar')
+                        : Icon(
+                            Icons.remove,
+                            size: iconSize,
+                          ),
                   ),
                 ),
               )),
@@ -3625,10 +3811,12 @@ class _DraggableShowHideState extends State<_DraggableShowHide> {
           Obx((() => Tooltip(
                 message: translate(
                     collapse.isFalse ? 'Hide Toolbar' : 'Show Toolbar'),
-                child: Icon(
-                  _toolbarCollapseIcon(widget.edge.value, collapse.isTrue),
-                  size: iconSize,
-                ),
+                child: operador
+                    ? izAlca(_izSetaDaAlca(widget.edge.value, collapse.isTrue))
+                    : Icon(
+                        _toolbarCollapseIcon(widget.edge.value, collapse.isTrue),
+                        size: iconSize,
+                      ),
               ))),
         ),
         if (isWebDesktop)
@@ -3656,13 +3844,15 @@ class _DraggableShowHideState extends State<_DraggableShowHide> {
       data: TextButtonThemeData(style: buttonStyle),
       child: Container(
         decoration: BoxDecoration(
-          color: Theme.of(context)
-              .menuBarTheme
-              .style
-              ?.backgroundColor
-              ?.resolve(MaterialState.values.toSet()),
+          color: operador
+              ? cores.surf
+              : Theme.of(context)
+                  .menuBarTheme
+                  .style
+                  ?.backgroundColor
+                  ?.resolve(MaterialState.values.toSet()),
           border: Border.all(
-            color: _ToolbarTheme.borderColor(context),
+            color: operador ? cores.linha2 : _ToolbarTheme.borderColor(context),
             width: 1,
           ),
           borderRadius: widget.borderRadius,

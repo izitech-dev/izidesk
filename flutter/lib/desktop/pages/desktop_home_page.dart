@@ -13,7 +13,7 @@ import 'package:flutter_hbb/desktop/pages/connection_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/desktop/pages/izidesk_cliente_home.dart';
-import 'package:flutter_hbb/desktop/pages/izidesk_operador_home.dart';
+import 'package:flutter_hbb/desktop/pages/izidesk_operador_janela.dart';
 import 'package:flutter_hbb/desktop/widgets/update_progress.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/server_model.dart';
@@ -66,8 +66,9 @@ class _DesktopHomePageState extends State<DesktopHomePage>
       return const IzideskClienteHome();
     }
     if (bind.isOutgoingOnly()) {
-      // IZIDESK Operador: a janela de quem atende (conectar por ID, Favoritos e Recentes).
-      return const IzideskOperadorHome();
+      // IZIDESK Operador: a janela principal do motor fica escondida. A tela de quem atende
+      // mora na janela do programa (a janela de sessão), na aba "Nova Conexão".
+      return const IzideskPrincipalOculta();
     }
     return _buildBlock(
         child: Row(
@@ -791,7 +792,12 @@ class _DesktopHomePageState extends State<DesktopHomePage>
           "[Main] call ${call.method} with args ${call.arguments} from window $fromWindowId");
       }
       if (call.method == kWindowMainWindowOnTop) {
-        windowOnTop(null);
+        if (bind.isOutgoingOnly()) {
+          // IZIDESK Operador: quem vem para a frente é a janela do programa.
+          await rustDeskWinManager.izideskAbreJanelaDoOperador();
+        } else {
+          windowOnTop(null);
+        }
       } else if (call.method == kWindowRefreshCurrentUser) {
         gFFI.userModel.refreshCurrentUser();
       } else if (call.method == kWindowGetScreenList) {
