@@ -2777,6 +2777,10 @@ pub fn main_get_common(key: String) -> String {
         if key == "izidesk-copia" {
             return crate::izidesk::modo_da_copia();
         }
+        // IZIDESK Operador: a gravação desta sessão que acabou de ser salva (o caminho), ou "".
+        if let Some(id) = key.strip_prefix("izidesk-gravacao-salva:") {
+            return scrap::record::izidesk_toma_gravacao_salva(id).unwrap_or_default();
+        }
         #[cfg(windows)]
         {
             if key == "izidesk-servico" {

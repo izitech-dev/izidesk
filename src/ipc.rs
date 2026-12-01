@@ -421,6 +421,8 @@ pub enum Data {
     StartVoiceCall,
     VoiceCallResponse(bool),
     CloseVoiceCall(String),
+    /// IZIDESK: o técnico começou (true) ou parou (false) de gravar a sessão.
+    IzideskGravando(bool),
     #[cfg(windows)]
     SyncWinCpuUsage(Option<f64>),
     FileTransferLog((String, String)),

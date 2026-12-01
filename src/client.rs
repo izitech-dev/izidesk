@@ -2757,6 +2757,15 @@ impl VideoHandler {
     pub fn record_screen(&mut self, start: bool, id: String, display_idx: usize, camera: bool) {
         self.record = false;
         if start {
+            // IZIDESK Operador: o arquivo leva o nome e a ID de 9 dígitos da Estação.
+            #[cfg(windows)]
+            let izidesk_rotulo = if hbb_common::config::is_outgoing_only() {
+                crate::izidesk_operador::rotulo_da_estacao(&id)
+            } else {
+                None
+            };
+            #[cfg(not(windows))]
+            let izidesk_rotulo = None;
             self.recorder = Recorder::new(RecorderContext {
                 server: false,
                 id,
@@ -2764,6 +2773,7 @@ impl VideoHandler {
                 display_idx,
                 camera,
                 tx: None,
+                izidesk_rotulo,
             })
             .map_or(Default::default(), |r| Arc::new(Mutex::new(Some(r))));
         } else {

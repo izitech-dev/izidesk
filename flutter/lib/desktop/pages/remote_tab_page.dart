@@ -268,12 +268,20 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
                 aoFecharJanela: _izideskFechaJanela,
               )),
         Expanded(
-          child: DesktopTab(
-            controller: tabController,
-            onWindowCloseButton: handleWindowCloseButton,
-            selectedBorderColor: MyTheme.accent,
-            pageViewBuilder: (pageView) => pageView,
-            labelGetter: DesktopTab.tablabelGetter,
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: DesktopTab(
+                  controller: tabController,
+                  onWindowCloseButton: handleWindowCloseButton,
+                  selectedBorderColor: MyTheme.accent,
+                  pageViewBuilder: (pageView) => pageView,
+                  labelGetter: DesktopTab.tablabelGetter,
+                ),
+              ),
+              // O aviso "Gravação salva", no canto de baixo da sessão.
+              const Positioned(right: 16, bottom: 16, child: IzideskAvisoDeGravacao()),
+            ],
           ),
         ),
       ],

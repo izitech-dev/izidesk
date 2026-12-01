@@ -31,6 +31,9 @@ bool get izideskCliente => isDesktop && bind.isIncomingOnly();
 /// Conta as mensagens novas do técnico: o cartão abre a conversa a cada uma.
 final ValueNotifier<int> izideskCartaoMensagemNova = ValueNotifier<int>(0);
 
+/// Conta as vezes que o técnico começou a gravar: o cartão abre para mostrar o aviso.
+final ValueNotifier<int> izideskCartaoGravacao = ValueNotifier<int>(0);
+
 const double _kLargura = 340;
 const double _kMargem = 12;
 const Duration _kRecolheEm = Duration(seconds: 10);
@@ -192,11 +195,13 @@ class _IzideskCartaoDeSuporteState extends State<IzideskCartaoDeSuporte>
       if (mounted) setState(() {});
     });
     izideskCartaoMensagemNova.addListener(_mensagemNova);
+    izideskCartaoGravacao.addListener(_gravacaoComecou);
   }
 
   @override
   void dispose() {
     izideskCartaoMensagemNova.removeListener(_mensagemNova);
+    izideskCartaoGravacao.removeListener(_gravacaoComecou);
     _recolhe?.cancel();
     _relogio?.cancel();
     _pulso.dispose();
@@ -223,6 +228,13 @@ class _IzideskCartaoDeSuporteState extends State<IzideskCartaoDeSuporte>
       _conversa = true;
     });
     izideskCartaoMostraJanela();
+  }
+
+  /// A gravação começou: o cartão abre para a pessoa ver o aviso e recolhe em 10 segundos.
+  void _gravacaoComecou() {
+    if (!mounted) return;
+    setState(() => _aberto = true);
+    _agendaRecolher();
   }
 
   void _abrePelaPessoa() {
@@ -371,7 +383,50 @@ class _IzideskCartaoDeSuporteState extends State<IzideskCartaoDeSuporte>
     );
   }
 
+  /// Amostra aprovada (gravacao-v1): a linha vermelha enquanto o técnico grava.
+  Widget _avisoDeGravacao() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFDF1F1),
+        border: Border.all(color: const Color(0xFFF6D5D5), width: 1),
+        borderRadius: BorderRadius.circular(11),
+      ),
+      child: Row(
+        children: [
+          _PiscaVermelho(pulso: _pulso, tamanho: 10),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Text('O técnico está gravando esta sessão.',
+                style: _t(12.5, w: FontWeight.w700, c: const Color(0xFFB42D31))),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _selo() {
+    return Container(
+      height: 20,
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFDF1F1),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _PiscaVermelho(pulso: _pulso, tamanho: 6),
+          const SizedBox(width: 5),
+          Text('REC',
+              style: _t(10.5, w: FontWeight.w800, c: const Color(0xFFB42D31))),
+        ],
+      ),
+    );
+  }
+
   Widget _pilula(Client cliente) {
+    final gravando = _atendimentos(gFFI.serverModel).any((c) => c.izideskGravando);
     return _Toque(
       aoTocar: _abrePelaPessoa,
       builder: (sobre) => Container(
@@ -387,6 +442,10 @@ class _IzideskCartaoDeSuporteState extends State<IzideskCartaoDeSuporte>
             const SizedBox(width: 10),
             Text(_tempo(cliente),
                 style: _t(12.5, w: FontWeight.w600, c: _verdeTexto, tabular: true)),
+            if (gravando) ...[
+              const SizedBox(width: 10),
+              _selo(),
+            ],
             const SizedBox(width: 10),
             Container(
               width: 28,
@@ -426,6 +485,10 @@ class _IzideskCartaoDeSuporteState extends State<IzideskCartaoDeSuporte>
                   children: [
                     _situacao(primeiro),
                     const SizedBox(height: 12),
+                    if (lista.any((c) => c.izideskGravando)) ...[
+                      _avisoDeGravacao(),
+                      const SizedBox(height: 12),
+                    ],
                     if (chamando.isNotEmpty) ...[
                       _pedidoDeVoz(),
                       const SizedBox(height: 12),
@@ -868,6 +931,34 @@ class _IzideskCartaoDeSuporteState extends State<IzideskCartaoDeSuporte>
           ],
         ),
       ),
+    );
+  }
+}
+
+/// O ponto vermelho que pisca (gravando).
+class _PiscaVermelho extends StatelessWidget {
+  final AnimationController pulso;
+  final double tamanho;
+  const _PiscaVermelho({Key? key, required this.pulso, required this.tamanho})
+      : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: pulso,
+      builder: (_, __) {
+        // Acende e apaga uma vez a cada volta do pulso (1,8 s).
+        final v = pulso.value;
+        final opacidade = v < 0.5 ? 1.0 - v * 1.5 : 0.25 + (v - 0.5) * 1.5;
+        return Opacity(
+          opacity: opacidade.clamp(0.25, 1.0),
+          child: Container(
+            width: tamanho,
+            height: tamanho,
+            decoration: const BoxDecoration(color: Color(0xFFE5484D), shape: BoxShape.circle),
+          ),
+        );
+      },
     );
   }
 }

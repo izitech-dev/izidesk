@@ -4056,6 +4056,8 @@ class RecordingModel with ChangeNotifier {
   updateStatus(bool status) {
     _start = status;
     notifyListeners();
+    // IZIDESK Operador: selo REC na aba e aviso "Gravação salva" ao parar.
+    if (izideskOperador) izideskAoMudarGravacao(parent.target?.id ?? '', status);
   }
 }
 

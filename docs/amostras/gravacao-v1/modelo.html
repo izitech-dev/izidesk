@@ -1,0 +1,294 @@
+<meta charset="utf-8">
+<title>IZIDESK Gravação da Sessão</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+  /* Página: cabeçalho curto; três palcos (a pasta das gravações, o Operador, o computador
+     atendido), cada um com a explicação ao lado; no fim, as regras do nome. */
+  :root{
+    --bg:#f3f6fa; --surface:#ffffff; --fg:#0f172a; --muted:#4b5a70; --title:#0f4c81; --accent:#0f6f9c;
+    --line:rgba(15,23,42,.13); --chip:#e6eff7; --chip-fg:#0f4c81; --chip-on:#0f4c81; --chip-on-fg:#ffffff;
+    --font:"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif;
+  }
+  @media (prefers-color-scheme: dark){
+    :root:not([data-theme="light"]){
+      --bg:#0c1622; --surface:#132132; --fg:#e6edf5; --muted:#a1b3c9; --title:#8fc6ef; --accent:#58bdea;
+      --line:rgba(226,236,247,.16); --chip:#1c2e44; --chip-fg:#b9dbf5; --chip-on:#8fc6ef; --chip-on-fg:#0c1622; color-scheme:dark;
+    }
+  }
+  :root[data-theme="dark"]{
+    --bg:#0c1622; --surface:#132132; --fg:#e6edf5; --muted:#a1b3c9; --title:#8fc6ef; --accent:#58bdea;
+    --line:rgba(226,236,247,.16); --chip:#1c2e44; --chip-fg:#b9dbf5; --chip-on:#8fc6ef; --chip-on-fg:#0c1622; color-scheme:dark;
+  }
+  [hidden]{display:none!important}
+  body{background:var(--bg);color:var(--fg);font-family:var(--font);font-size:15px;line-height:1.55}
+  .page{max-width:1180px;margin:0 auto;padding-block:28px 56px;
+    padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+  .eyebrow{font-size:12px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:var(--accent);margin:0 0 6px}
+  h1{font-size:30px;line-height:1.15;margin:0 0 10px;color:var(--title);text-wrap:balance}
+  h2{font-size:20px;line-height:1.25;margin:0 0 10px;color:var(--title);text-wrap:balance}
+  .lead{color:var(--muted);max-width:72ch;margin:0 0 28px}
+  section{margin:0 0 40px}
+  .row{display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:24px;align-items:start}
+  .row > *{min-width:0}
+  .explica{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:16px 18px}
+  .explica p{margin:0 0 10px;color:var(--muted);font-size:14px}
+  .explica ul{margin:0;padding-left:18px;color:var(--muted);font-size:14px}
+  .explica li{margin:0 0 6px}
+  .explica b{color:var(--fg)}
+  .chips{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 14px}
+  .chip{border:0;border-radius:999px;padding:7px 13px;font:600 13px var(--font);background:var(--chip);color:var(--chip-fg);cursor:pointer}
+  .chip[aria-pressed="true"]{background:var(--chip-on);color:var(--chip-on-fg)}
+  .scroller{overflow-x:auto;border-radius:16px}
+  @media (max-width: 900px){ .row{grid-template-columns:minmax(0,1fr)} }
+
+  /* ─────────── a pasta (Explorador do Windows, cores fixas) ─────────── */
+  .exp{min-width:560px;background:#ffffff;border-radius:14px;overflow:hidden;box-shadow:0 0 0 1px rgba(15,23,42,.12),0 14px 34px rgba(8,20,36,.18);
+    font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;color:#1b1b1b}
+  .exp .cam{display:flex;align-items:center;gap:10px;padding:10px 14px;background:#f3f3f3;border-bottom:1px solid #e5e5e5;font-size:13.5px}
+  .exp .cam span{color:#5c5c5c}
+  .exp .cam b{font-weight:600}
+  .exp .cab{display:grid;grid-template-columns:minmax(0,1fr) 140px 90px;gap:10px;padding:8px 16px;font-size:12px;color:#5c5c5c;border-bottom:1px solid #eeeeee}
+  .exp .lin{display:grid;grid-template-columns:minmax(0,1fr) 140px 90px;gap:10px;padding:9px 16px;font-size:13px;align-items:center}
+  .exp .lin:hover{background:#f5f9ff}
+  .exp .nome{display:flex;align-items:center;gap:10px;min-width:0}
+  .exp .nome i{width:18px;height:14px;border-radius:3px;background:linear-gradient(180deg,#5b6b7d,#3b4653);flex:0 0 18px;position:relative}
+  .exp .nome i::after{content:"";position:absolute;left:6px;top:3px;border-left:6px solid #fff;border-top:4px solid transparent;border-bottom:4px solid transparent}
+  .exp .nome span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .exp .meta{color:#5c5c5c;font-size:12.5px;white-space:nowrap}
+  .exp .sep{padding:8px 16px 4px;font-size:11.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#7a7a7a}
+  .exp .hoje span{color:#7a7a7a}
+  .exp .grav span{font-style:italic;color:#7a7a7a}
+
+  /* ─────────── o Operador (fundação da Plataforma, claro) ─────────── */
+  .op{--chao:#f1f5fa; --surf:#ffffff; --surf2:#f7f9fc; --linha:rgba(30,62,102,.12); --linha2:rgba(30,62,102,.22);
+    --texto:#0b1b33; --texto2:#33476a; --apagado:#55688a; --ciano:#0e7490; --ruim:#be1b1b; --ruim-suave:rgba(208,31,31,.08); --ok:#047857;
+    width:100%;min-width:560px;height:430px;border-radius:16px;overflow:hidden;position:relative;background:var(--chao);
+    font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif}
+  .op .cab{height:48px;background:var(--surf);border-bottom:1px solid var(--linha);display:flex;align-items:center;justify-content:center;gap:10px;color:var(--texto);font-weight:800}
+  .op .cab .bra{width:24px;height:24px;color:var(--texto)}
+  .op .cab .bra svg{width:24px;height:24px;display:block}
+  .op .abas{height:36px;background:var(--surf2);border-bottom:1px solid var(--linha);display:flex;align-items:flex-end;padding:0 12px}
+  .op .aba{height:30px;padding:0 12px;display:flex;align-items:center;gap:8px;background:var(--surf);border:1px solid var(--linha);border-bottom:2px solid var(--ciano);border-radius:10px 10px 0 0;font-size:12.5px;font-weight:600;color:var(--texto)}
+  .op .aba i{width:7px;height:7px;border-radius:50%;background:var(--ok)}
+  .op .rec{display:inline-flex;align-items:center;gap:5px;height:18px;padding:0 7px;border-radius:999px;background:var(--ruim-suave);color:var(--ruim);font-size:10.5px;font-weight:800;letter-spacing:.06em}
+  .op .rec::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--ruim);animation:pisca 1.2s ease-in-out infinite}
+  @keyframes pisca{0%,100%{opacity:1}50%{opacity:.25}}
+  .op .tela{position:absolute;inset:84px 0 0 0;background:radial-gradient(900px 500px at 30% 10%,#2b6a8f 0%,#153a57 50%,#0b2236 100%)}
+  .op .barra{position:absolute;top:96px;left:50%;transform:translateX(-50%);display:flex;gap:2px;padding:5px;background:var(--surf);border:1px solid var(--linha);border-radius:12px;box-shadow:0 10px 26px rgba(11,27,51,.25)}
+  .op .barra span{width:30px;height:30px;border-radius:9px;display:grid;place-items:center;color:var(--texto2)}
+  .op .barra svg{width:17px;height:17px}
+  .op .barra .gravando{background:var(--ruim-suave);color:var(--ruim)}
+  .op .barra .fecha{color:var(--ruim)}
+  .op .aviso{position:absolute;right:16px;bottom:16px;width:360px;background:var(--surf);border:1px solid var(--linha);border-radius:14px;
+    box-shadow:0 18px 44px rgba(11,27,51,.30);padding:14px 14px 12px;display:none}
+  .op .aviso.mostra{display:block;animation:entra .25s ease-out}
+  @keyframes entra{from{transform:translateY(-6px);opacity:0}to{transform:none;opacity:1}}
+  .op .aviso .topo{display:flex;gap:10px;align-items:flex-start}
+  .op .aviso .ic{width:34px;height:34px;border-radius:10px;background:rgba(4,120,87,.10);color:var(--ok);display:grid;place-items:center;flex:0 0 34px}
+  .op .aviso .ic svg{width:18px;height:18px}
+  .op .aviso h3{margin:1px 0 2px;font-size:14px;font-weight:800;color:var(--texto)}
+  .op .aviso p{margin:0;font-size:12.4px;line-height:17px;color:var(--texto2);word-break:break-word}
+  .op .aviso .x{margin-left:auto;color:var(--apagado);width:24px;height:24px;display:grid;place-items:center;border-radius:7px}
+  .op .aviso .x svg{width:14px;height:14px}
+  .op .aviso .acoes{display:flex;justify-content:flex-end;gap:8px;margin-top:10px}
+  .op .aviso .acoes span{height:32px;padding:0 14px;border-radius:9px;display:inline-flex;align-items:center;gap:6px;font-size:12.6px;font-weight:700}
+  .op .aviso .acoes svg{width:15px;height:15px}
+  .op .aviso .acoes .sec{border:1px solid var(--linha2);color:var(--texto2)}
+  .op .aviso .acoes .pri{background:var(--ciano);color:#fff}
+
+  /* ─────────── o computador atendido (o cartão aprovado) ─────────── */
+  .desk{position:relative;width:100%;min-width:380px;height:520px;border-radius:16px;overflow:hidden;
+    background:radial-gradient(1200px 600px at 20% 10%,#2b6a8f 0%,#153a57 45%,#0b2236 100%)}
+  .desk .taskbar{position:absolute;left:0;right:0;bottom:0;height:46px;background:rgba(236,241,247,.92);display:flex;align-items:center;justify-content:center;gap:12px}
+  .desk .taskbar i{width:24px;height:24px;border-radius:6px;background:#9fb3c8;display:block}
+  .desk .slot{position:absolute;right:16px;bottom:62px}
+  .prod{--navy:#0f4c81; --ink:#0f172a; --ink2:#475569; --border:rgba(15,23,42,.12); --green:#16a34a; --red:#e5484d;
+    --wfont:"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,sans-serif}
+  .prod .sym{display:block;background:url("{{SYM}}") center/contain no-repeat}
+  .sc{width:340px;background:#fff;color:var(--ink);font-family:var(--wfont);border-radius:14px;overflow:hidden;
+    box-shadow:0 0 0 1px rgba(15,23,42,.14),0 18px 40px rgba(6,17,29,.40);user-select:none}
+  .sc *{box-sizing:border-box}
+  .sc .hd{height:40px;display:flex;align-items:center;gap:9px;padding:0 6px 0 14px;border-bottom:1px solid var(--border)}
+  .sc .hd .sym{width:18px;height:18px}
+  .sc .hd .wm{font-size:13px;font-weight:800;color:var(--navy);flex:1}
+  .sc .wbtn{width:28px;height:28px;border-radius:8px;color:var(--ink2);display:grid;place-items:center}
+  .sc .wbtn svg{width:15px;height:15px}
+  .sc .bd{padding:14px 16px 16px}
+  .sc .status{display:flex;align-items:center;gap:10px;min-height:40px;padding:0 12px;border-radius:11px;background:#f4f9f5;border:1px solid #dcefe0;margin:0 0 12px}
+  .sc .dot{width:10px;height:10px;border-radius:50%;background:var(--green);position:relative;flex:0 0 10px}
+  .sc .dot::after{content:"";position:absolute;inset:-5px;border-radius:50%;background:inherit;opacity:.35;animation:izpulse 1.8s ease-out infinite}
+  @keyframes izpulse{0%{transform:scale(.6);opacity:.45}100%{transform:scale(1.6);opacity:0}}
+  .sc .status .st{font-size:13.5px;font-weight:700;color:#1c7a3e;flex:1}
+  .sc .tempo{font-size:12.5px;font-weight:600;color:#1c7a3e;font-variant-numeric:tabular-nums}
+  .sc .txt{font-size:12.5px;line-height:18px;color:var(--ink2);margin:0 0 12px}
+  .sc .grava{display:flex;align-items:center;gap:9px;background:#fdf1f1;border:1px solid #f6d5d5;border-radius:11px;padding:9px 12px;margin:0 0 12px}
+  .sc .grava i{width:10px;height:10px;border-radius:50%;background:#e5484d;flex:0 0 10px;animation:pisca 1.2s ease-in-out infinite}
+  .sc .grava span{font-size:12.5px;font-weight:700;color:#b42d31}
+  .sc .tec{display:flex;align-items:center;gap:10px;border:1px solid var(--border);border-radius:11px;padding:9px 10px;margin:0 0 14px}
+  .sc .av{width:32px;height:32px;border-radius:50%;background:#e8f1f8;display:grid;place-items:center;flex:0 0 32px}
+  .sc .av .sym{width:20px;height:20px}
+  .sc .tec .n{font-size:13px;font-weight:700;color:var(--navy);margin:0}
+  .sc .tec .s{font-size:11.5px;color:var(--ink2);margin:1px 0 0}
+  .sc .acoes{display:flex;gap:8px}
+  .sc .b{flex:1;display:inline-flex;align-items:center;justify-content:center;gap:7px;height:38px;border-radius:10px;font:700 13px var(--wfont);white-space:nowrap}
+  .sc .b svg{width:15px;height:15px}
+  .sc .b.sec{background:#fff;border:1px solid var(--border);color:var(--navy)}
+  .sc .b.perigo{color:#fff;background:linear-gradient(180deg,#ec5a5f,#d93d43);box-shadow:0 8px 18px rgba(217,61,67,.28)}
+  .pilula{display:inline-flex;align-items:center;gap:10px;height:42px;padding:0 8px 0 14px;border-radius:999px;background:#fff;font-family:var(--wfont);
+    box-shadow:0 0 0 1px rgba(15,23,42,.14),0 14px 30px rgba(6,17,29,.40)}
+  .pilula .st{font-size:13px;font-weight:700;color:#1c7a3e}
+  .pilula .tempo{font-size:12.5px;font-weight:600;color:#1c7a3e;font-variant-numeric:tabular-nums}
+  .pilula .dot{width:9px;height:9px;border-radius:50%;background:var(--green);position:relative}
+  .pilula .dot::after{content:"";position:absolute;inset:-5px;border-radius:50%;background:inherit;opacity:.35;animation:izpulse 1.8s ease-out infinite}
+  .pilula .rec{display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 8px;border-radius:999px;background:#fdf1f1;color:#b42d31;font-size:10.5px;font-weight:800;letter-spacing:.06em}
+  .pilula .rec::before{content:"";width:6px;height:6px;border-radius:50%;background:#e5484d;animation:pisca 1.2s ease-in-out infinite}
+  .pilula .ab{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;color:var(--ink2);background:#f1f5f9}
+  .pilula .ab svg{width:15px;height:15px}
+</style>
+
+<div class="page">
+  <p class="eyebrow">IZIDESK · amostra v1 · para aprovação</p>
+  <h1>Gravação da sessão</h1>
+  <p class="lead">A gravação continua no computador de quem atende, na pasta Vídeos › IZIDESK-Operador. Muda o nome do
+    arquivo (a Estação e o horário de início e de fim), o Operador avisa quando salvou e mostra onde, e quem está
+    sendo atendido vê que a sessão está sendo gravada.</p>
+
+  <section>
+    <h2>1. O nome do arquivo</h2>
+    <div class="row">
+      <div class="scroller">
+        <div class="exp" aria-label="Pasta das gravações no Explorador do Windows">
+          <div class="cam"><span>Vídeos</span><span>›</span><b>IZIDESK-Operador</b></div>
+          <div class="cab"><span>Nome</span><span>Data de modificação</span><span>Tamanho</span></div>
+          <div class="sep">Hoje</div>
+          <div class="lin hoje"><div class="nome"><i></i><span>outgoing_385763165_20261201162331405_display0_h265.mp4</span></div><span class="meta">01/12/2026 16:34</span><span class="meta">48.210 KB</span></div>
+          <div class="sep">Proposta</div>
+          <div class="lin"><div class="nome"><i></i><span>not-thais-ivan (269 412 961) 2026-12-01 16h23 a 16h34.mp4</span></div><span class="meta">01/12/2026 16:34</span><span class="meta">48.210 KB</span></div>
+          <div class="lin"><div class="nome"><i></i><span>not-thais-ivan (269 412 961) 2026-12-01 16h40 a 16h41.mp4</span></div><span class="meta">01/12/2026 16:41</span><span class="meta">6.102 KB</span></div>
+          <div class="lin"><div class="nome"><i></i><span>SERVIDOR-01 (412 551 203) 2026-12-02 09h05 a 09h47 tela 2.mp4</span></div><span class="meta">02/12/2026 09:47</span><span class="meta">131.880 KB</span></div>
+          <div class="lin grav"><div class="nome"><i></i><span>not-izidoro (591 215 598) 2026-12-02 10h12 (gravando).mp4</span></div><span class="meta">02/12/2026 10:12</span><span class="meta">2.048 KB</span></div>
+        </div>
+      </div>
+      <div class="explica">
+        <p><b>Estação (ID) ano-mês-dia início a fim</b></p>
+        <ul>
+          <li><b>Estação:</b> o nome que o Console mostra; a ID de 9 dígitos, a mesma do Console (hoje o arquivo leva a
+            ID interna do motor).</li>
+          <li><b>Data em ano-mês-dia:</b> a pasta fica em ordem de data quando organizada por nome.</li>
+          <li><b>Início e fim</b> em hora e minuto (o Windows não aceita “:” em nome de arquivo).</li>
+          <li><b>Enquanto grava</b>, o fim aparece como “(gravando)”; o nome final entra quando a gravação para.</li>
+          <li>Mais de um monitor: “tela 2” no fim. Duas gravações no mesmo minuto: “(2)”.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>2. No Operador</h2>
+    <div class="chips" role="group" aria-label="Estado da gravação no Operador">
+      <button class="chip" data-op="gravando" aria-pressed="true">Gravando</button>
+      <button class="chip" data-op="salva" aria-pressed="false">Gravação salva</button>
+    </div>
+    <div class="row">
+      <div class="scroller">
+        <div class="op" aria-label="Janela do Operador com a sessão gravando">
+          <div class="cab"><span class="bra">{{BRASAO}}</span>IZIDESK</div>
+          <div class="abas"><span class="aba"><i></i>not-thais-ivan <span class="rec" id="abaRec">REC</span></span></div>
+          <div class="tela"></div>
+          <div class="barra" aria-hidden="true">
+            <span>{{IC_pin}}</span><span>{{IC_zap}}</span><span>{{IC_monitor}}</span><span>{{IC_keyboard}}</span>
+            <span>{{IC_messages-square}}</span><span class="gravando" id="botaoRec">{{IC_circle-dot}}</span><span class="fecha">{{IC_x}}</span>
+          </div>
+          <div class="aviso" id="aviso">
+            <div class="topo">
+              <span class="ic">{{IC_circle-check}}</span>
+              <div>
+                <h3>Gravação salva</h3>
+                <p>not-thais-ivan (269 412 961) 2026-12-01 16h23 a 16h34.mp4</p>
+              </div>
+              <span class="x">{{IC_x}}</span>
+            </div>
+            <div class="acoes"><span class="pri">{{IC_folder-open}}Abrir pasta</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="explica">
+        <ul>
+          <li><b>Gravando:</b> o botão da barra fica vermelho (como hoje) e a aba ganha o selo <b>REC</b>, que continua
+            visível com a barra recolhida.</li>
+          <li><b>Ao parar:</b> o aviso “Gravação salva” aparece no canto de baixo da sessão com o nome do arquivo e
+            <b>Abrir pasta</b>, que abre Vídeos › IZIDESK-Operador com o arquivo selecionado. Some sozinho em 10
+            segundos.</li>
+          <li>Gravação curta demais (menos de 3 segundos) o motor descarta, como hoje; nesse caso não há aviso.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>3. No computador atendido</h2>
+    <div class="chips" role="group" aria-label="Estado do cartão">
+      <button class="chip" data-cl="aberto" aria-pressed="true">Cartão aberto</button>
+      <button class="chip" data-cl="pilula" aria-pressed="false">Recolhido</button>
+    </div>
+    <div class="row">
+      <div class="scroller">
+        <div class="desk prod" aria-label="Computador atendido com o cartão avisando a gravação">
+          <div class="slot" id="slot"></div>
+          <div class="taskbar"><i></i><i></i><i></i><i></i><i></i></div>
+        </div>
+      </div>
+      <div class="explica">
+        <ul>
+          <li>Enquanto o técnico grava, o cartão mostra <b>“O técnico está gravando esta sessão.”</b> em vermelho.</li>
+          <li>Quando a gravação começa, o cartão abre sozinho (como faz com mensagem nova), para a pessoa ver o aviso;
+            depois de 10 segundos recolhe de novo.</li>
+          <li>Recolhido, a pílula mostra o selo <b>REC</b> ao lado do tempo.</li>
+          <li>Hoje o motor não avisa o computador atendido de que a sessão está sendo gravada.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+</div>
+
+<template id="t-aberto">
+  <div class="sc">
+    <div class="hd"><span class="sym"></span><span class="wm">IZIDESK</span><span class="wbtn">{{IC_minus}}</span></div>
+    <div class="bd">
+      <div class="status"><span class="dot"></span><span class="st">Suporte conectado</span><span class="tempo">11:08</span></div>
+      <div class="grava"><i></i><span>O técnico está gravando esta sessão.</span></div>
+      <p class="txt">O técnico da IZITECH está vendo e controlando este computador.</p>
+      <div class="tec"><span class="av"><span class="sym"></span></span><div><p class="n">Suporte IZITECH</p><p class="s">Técnico · IZIDESK Operador</p></div></div>
+      <div class="acoes"><span class="b sec">{{IC_message-square}}Mensagens</span><span class="b perigo">{{IC_power}}Encerrar suporte</span></div>
+    </div>
+  </div>
+</template>
+<template id="t-pilula">
+  <div class="pilula"><span class="dot"></span><span class="st">Suporte conectado</span><span class="tempo">11:08</span><span class="rec">REC</span><span class="ab">{{IC_chevron-up}}</span></div>
+</template>
+
+<script>
+  (function () {
+    var aviso = document.getElementById('aviso');
+    var abaRec = document.getElementById('abaRec');
+    var botaoRec = document.getElementById('botaoRec');
+    document.querySelectorAll('[data-op]').forEach(function (c) {
+      c.addEventListener('click', function () {
+        var salva = c.dataset.op === 'salva';
+        document.querySelectorAll('[data-op]').forEach(function (x) { x.setAttribute('aria-pressed', x === c ? 'true' : 'false'); });
+        aviso.classList.toggle('mostra', salva);
+        abaRec.hidden = salva;
+        botaoRec.classList.toggle('gravando', !salva);
+      });
+    });
+    var slot = document.getElementById('slot');
+    function cartao(estado) {
+      var t = document.getElementById('t-' + estado);
+      slot.innerHTML = '';
+      slot.appendChild(t.content.cloneNode(true));
+      document.querySelectorAll('[data-cl]').forEach(function (x) { x.setAttribute('aria-pressed', x.dataset.cl === estado ? 'true' : 'false'); });
+    }
+    document.querySelectorAll('[data-cl]').forEach(function (c) { c.addEventListener('click', function () { cartao(c.dataset.cl); }); });
+    cartao('aberto');
+  })();
+</script>

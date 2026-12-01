@@ -41,6 +41,61 @@ pub struct RecorderContext {
     pub display_idx: usize,
     pub camera: bool,
     pub tx: Option<Sender<RecordState>>,
+    /// IZIDESK Operador: "nome (269 412 961)" da Estação gravada. Com ele, o arquivo se chama
+    /// "nome (ID) AAAA-MM-DD HHhMM a HHhMM.mp4" (o fim entra quando a gravação para).
+    pub izidesk_rotulo: Option<String>,
+}
+
+/// IZIDESK: o que falta para dar o nome final ao arquivo quando a gravação para.
+#[derive(Debug, Clone)]
+pub struct IzideskNomeFinal {
+    dir: PathBuf,
+    base: String,
+    sufixo: String,
+    ext: String,
+    inicio: chrono::DateTime<chrono::Local>,
+}
+
+/// IZIDESK: as gravações já salvas com o nome final, por ID da sessão, para o aviso do Operador.
+static IZIDESK_SALVAS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// A última gravação salva desta sessão (o caminho completo), se houver; sai da lista.
+pub fn izidesk_toma_gravacao_salva(id: &str) -> Option<String> {
+    let mut salvas = IZIDESK_SALVAS.lock().ok()?;
+    let pos = salvas.iter().rposition(|(i, _)| i == id)?;
+    Some(salvas.remove(pos).1)
+}
+
+/// Dá o nome final ao arquivo: "… a HHhMM" (ou "a AAAA-MM-DD HHhMM", se virou o dia).
+fn izidesk_renomeia(ctx: &RecorderContext, ctx2: &RecorderContext2) {
+    let Some(fim) = &ctx2.izidesk_final else {
+        return;
+    };
+    let agora = chrono::Local::now();
+    let hora_do_fim = if agora.date_naive() == fim.inicio.date_naive() {
+        agora.format("%Hh%M").to_string()
+    } else {
+        agora.format("%Y-%m-%d %Hh%M").to_string()
+    };
+    let mut nome = format!("{} a {}{}{}", fim.base, hora_do_fim, fim.sufixo, fim.ext);
+    let mut n = 2;
+    while fim.dir.join(&nome).exists() {
+        nome = format!("{} a {}{} ({}){}", fim.base, hora_do_fim, fim.sufixo, n, fim.ext);
+        n += 1;
+    }
+    let destino = fim.dir.join(&nome);
+    let salvo = match std::fs::rename(&ctx2.filename, &destino) {
+        Ok(()) => destino.to_string_lossy().to_string(),
+        Err(e) => {
+            log::warn!("IZIDESK: não foi possível dar o nome final à gravação: {e}");
+            ctx2.filename.clone()
+        }
+    };
+    if let Ok(mut salvas) = IZIDESK_SALVAS.lock() {
+        salvas.push((ctx.id.clone(), salvo));
+        let excesso = salvas.len().saturating_sub(20);
+        salvas.drain(0..excesso);
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -49,6 +104,7 @@ pub struct RecorderContext2 {
     pub width: usize,
     pub height: usize,
     pub format: CodecFormat,
+    pub izidesk_final: Option<IzideskNomeFinal>,
 }
 
 impl RecorderContext2 {
@@ -56,6 +112,45 @@ impl RecorderContext2 {
         if !PathBuf::from(&ctx.dir).exists() {
             std::fs::create_dir_all(&ctx.dir)?;
         }
+        let ext = if self.format == CodecFormat::VP9
+            || self.format == CodecFormat::VP8
+            || self.format == CodecFormat::AV1
+        {
+            ".webm"
+        } else {
+            ".mp4"
+        };
+        // IZIDESK Operador: "nome (ID) AAAA-MM-DD HHhMM (gravando).mp4" enquanto grava.
+        if let Some(rotulo) = ctx.izidesk_rotulo.as_ref().filter(|_| !ctx.server) {
+            let inicio = chrono::Local::now();
+            let dir = PathBuf::from(&ctx.dir);
+            let base = format!(
+                "{} {}",
+                sanitize_filename_component(rotulo.trim()),
+                inicio.format("%Y-%m-%d %Hh%M")
+            );
+            let sufixo = if ctx.display_idx > 0 {
+                format!(" tela {}", ctx.display_idx + 1)
+            } else {
+                String::new()
+            };
+            let mut nome = format!("{base}{sufixo} (gravando){ext}");
+            let mut n = 2;
+            while dir.join(&nome).exists() {
+                nome = format!("{base}{sufixo} (gravando) ({n}){ext}");
+                n += 1;
+            }
+            self.filename = dir.join(nome).to_string_lossy().to_string();
+            self.izidesk_final = Some(IzideskNomeFinal {
+                dir,
+                base,
+                sufixo,
+                ext: ext.to_owned(),
+                inicio,
+            });
+            return Ok(());
+        }
+        self.izidesk_final = None;
         let file = if ctx.server { "incoming" } else { "outgoing" }.to_string()
             + "_"
             + &sanitize_filename_component(&ctx.id)
@@ -66,14 +161,7 @@ impl RecorderContext2 {
                 ctx.display_idx
             )
             + &self.format.to_string().to_lowercase()
-            + if self.format == CodecFormat::VP9
-                || self.format == CodecFormat::VP8
-                || self.format == CodecFormat::AV1
-            {
-                ".webm"
-            } else {
-                ".mp4"
-            };
+            + ext;
         self.filename = PathBuf::from(&ctx.dir)
             .join(file)
             .to_string_lossy()
@@ -142,6 +230,7 @@ impl Recorder {
                         height: h,
                         format,
                         filename: Default::default(),
+                        izidesk_final: None,
                     };
                     ctx2.set_filename(&self.ctx)?;
                     self.ctx2 = Some(ctx2);
@@ -154,6 +243,7 @@ impl Recorder {
                     height: h,
                     format,
                     filename: Default::default(),
+                    izidesk_final: None,
                 };
                 ctx2.set_filename(&self.ctx)?;
                 self.ctx2 = Some(ctx2);
@@ -364,6 +454,8 @@ impl Drop for WebmRecorder {
         if !self.written || self.start.elapsed().as_secs() < MIN_SECS {
             std::fs::remove_file(&self.ctx2.filename).ok();
             state = RecordState::RemoveFile;
+        } else {
+            izidesk_renomeia(&self.ctx, &self.ctx2);
         }
         self.ctx.tx.as_ref().map(|tx| tx.send(state));
     }
@@ -430,6 +522,10 @@ impl Drop for HwRecorder {
             self.muxer = None;
             std::fs::remove_file(&self.ctx2.filename).ok();
             state = RecordState::RemoveFile;
+        } else {
+            // O arquivo precisa estar fechado para ganhar o nome final.
+            self.muxer = None;
+            izidesk_renomeia(&self.ctx, &self.ctx2);
         }
         self.ctx.tx.as_ref().map(|tx| tx.send(state));
     }

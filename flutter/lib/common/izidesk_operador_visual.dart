@@ -6,7 +6,9 @@
 // "Nova Conexão" e as sessões. Amostras aprovadas: docs/amostras/conectar-console-v1 e
 // docs/amostras/barra-da-sessao-v1.
 
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -318,6 +320,51 @@ final Map<String, String> izideskNomesDasSessoes = {};
 
 /// Qual aba "Nova Conexão" pediu cada sessão: ela é trocada pela sessão quando a sessão abre.
 final Map<String, String> izideskAbaQuePediu = {};
+
+// ---------------------------------------------------------------- gravação da sessão
+
+/// As sessões (ID do motor) que estão sendo gravadas agora: a aba mostra o selo REC.
+final ValueNotifier<Set<String>> izideskSessoesGravando = ValueNotifier<Set<String>>({});
+
+/// A gravação que acabou de ser salva (o caminho completo): o aviso "Gravação salva".
+final ValueNotifier<String?> izideskGravacaoSalva = ValueNotifier<String?>(null);
+Timer? _izideskSomeOAviso;
+
+/// A gravação de uma sessão começou ou parou. Parou: o motor fecha o arquivo e dá o nome final
+/// (com o horário do fim); o aviso aparece quando o arquivo está pronto, e some em 10 segundos.
+void izideskAoMudarGravacao(String id, bool gravando) {
+  if (id.isEmpty) return;
+  final atual = Set<String>.from(izideskSessoesGravando.value);
+  final estava = atual.contains(id);
+  if (gravando) {
+    atual.add(id);
+  } else {
+    atual.remove(id);
+  }
+  izideskSessoesGravando.value = atual;
+  if (!estava || gravando) return;
+  () async {
+    for (var tentativa = 0; tentativa < 20; tentativa++) {
+      await Future.delayed(const Duration(milliseconds: 400));
+      final caminho = await bind.mainGetCommon(key: 'izidesk-gravacao-salva:$id');
+      if (caminho.isNotEmpty) {
+        izideskGravacaoSalva.value = caminho;
+        _izideskSomeOAviso?.cancel();
+        _izideskSomeOAviso = Timer(const Duration(seconds: 10), () {
+          if (izideskGravacaoSalva.value == caminho) izideskGravacaoSalva.value = null;
+        });
+        return;
+      }
+    }
+  }();
+}
+
+/// Abre a pasta das gravações com o arquivo selecionado.
+Future<void> izideskAbreAPastaDaGravacao(String caminho) async {
+  try {
+    await Process.run('explorer.exe', ['/select,', caminho]);
+  } catch (_) {}
+}
 
 /// Traz para a frente a aba de uma sessão (pela ID do motor). A janela do programa preenche.
 void Function(String chave)? izideskTrazAbaParaFrente;

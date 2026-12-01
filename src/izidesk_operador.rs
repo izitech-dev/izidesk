@@ -108,11 +108,42 @@ pub async fn conectar(id_da_estacao: &str) -> String {
     if id.len() != 9 {
         return falha("O ID tem nove dígitos.");
     }
-    pergunta(
+    let resposta = pergunta(
         "/api/public/izidesk/v2/operator/connect",
         json!({ "stationId": id }),
     )
-    .await
+    .await;
+    // Guarda o nome e a ID da Estação de cada motor: a gravação da sessão leva os dois no nome.
+    if let Ok(dados) = serde_json::from_str::<Value>(&resposta) {
+        if dados["ok"].as_bool() == Some(true) {
+            if let Some(motor) = dados["engineId"].as_str().filter(|m| !m.is_empty()) {
+                let nome = dados["name"].as_str().unwrap_or("").trim().to_owned();
+                if let Ok(mut mapa) = ESTACOES.lock() {
+                    mapa.insert(motor.to_owned(), (id.clone(), nome));
+                }
+            }
+        }
+    }
+    resposta
+}
+
+lazy_static::lazy_static! {
+    /// ID do motor → (ID de 9 dígitos da Estação, nome da Estação), das conexões desta abertura.
+    static ref ESTACOES: std::sync::Mutex<std::collections::HashMap<String, (String, String)>> =
+        Default::default();
+}
+
+/// "nome (269 412 961)": como a Estação aparece no nome do arquivo de uma gravação.
+pub fn rotulo_da_estacao(id_do_motor: &str) -> Option<String> {
+    let mapa = ESTACOES.lock().ok()?;
+    let (id, nome) = mapa.get(id_do_motor)?;
+    let id = if id.len() == 9 {
+        format!("{} {} {}", &id[0..3], &id[3..6], &id[6..9])
+    } else {
+        id.clone()
+    };
+    let nome = if nome.is_empty() { "Estação" } else { nome.as_str() };
+    Some(format!("{nome} ({id})"))
 }
 
 /// Quem está on-line agora, entre as Estações da lista deste computador (IDs separados por vírgula).

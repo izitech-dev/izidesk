@@ -506,6 +506,17 @@ class _AbaState extends State<_Aba> {
                       w: FontWeight.w600, ls: -0.15),
                 ),
               ),
+              // A sessão está sendo gravada (amostra aprovada gravacao-v1).
+              if (pagina is RemotePage)
+                ValueListenableBuilder<Set<String>>(
+                  valueListenable: izideskSessoesGravando,
+                  builder: (context, gravando, _) => gravando.contains(chave)
+                      ? const Padding(
+                          padding: EdgeInsets.only(left: 7),
+                          child: _SeloRec(),
+                        )
+                      : const SizedBox.shrink(),
+                ),
               // Mensagens do chat ainda não lidas nesta sessão.
               if (temContador)
                 unreadMessageCountBuilder(UnreadChatCountState.find(chave))
@@ -534,6 +545,165 @@ class _AbaState extends State<_Aba> {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// O selo REC da aba: o ponto vermelho piscando e "REC".
+class _SeloRec extends StatefulWidget {
+  const _SeloRec({Key? key}) : super(key: key);
+
+  @override
+  State<_SeloRec> createState() => _SeloRecState();
+}
+
+class _SeloRecState extends State<_SeloRec> with SingleTickerProviderStateMixin {
+  late final AnimationController _pisca = AnimationController(
+      vsync: this, duration: const Duration(milliseconds: 1200))
+    ..repeat(reverse: true);
+
+  @override
+  void dispose() {
+    _pisca.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = IzCores.of(context);
+    return Container(
+      height: 18,
+      padding: const EdgeInsets.symmetric(horizontal: 7),
+      decoration: BoxDecoration(
+        color: c.ruimSuave,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          FadeTransition(
+            opacity: Tween<double>(begin: 1, end: 0.25).animate(_pisca),
+            child: Container(
+              width: 6,
+              height: 6,
+              decoration: BoxDecoration(color: c.ruim, shape: BoxShape.circle),
+            ),
+          ),
+          const SizedBox(width: 5),
+          Text('REC', style: izTexto(10.5, c.ruim, w: FontWeight.w800, ls: 0.6)),
+        ],
+      ),
+    );
+  }
+}
+
+/// O aviso "Gravação salva" (amostra aprovada gravacao-v1): no canto de baixo da sessão, com o
+/// nome do arquivo e "Abrir pasta". Some sozinho em 10 segundos.
+class IzideskAvisoDeGravacao extends StatelessWidget {
+  const IzideskAvisoDeGravacao({Key? key}) : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<String?>(
+      valueListenable: izideskGravacaoSalva,
+      builder: (context, caminho, _) {
+        if (caminho == null) return const SizedBox.shrink();
+        final c = IzCores.of(context);
+        final nome = caminho.split(RegExp(r'[\\/]')).last;
+        return ValueListenableBuilder<double>(
+          valueListenable: izideskEscala,
+          builder: (context, z, _) => Transform.scale(
+            scale: z,
+            alignment: Alignment.bottomRight,
+            child: Material(
+              type: MaterialType.transparency,
+              child: Container(
+                width: 360,
+                padding: const EdgeInsets.fromLTRB(14, 14, 14, 12),
+                decoration: BoxDecoration(
+                  color: c.surf,
+                  border: Border.all(color: c.linha, width: 1),
+                  borderRadius: BorderRadius.circular(14),
+                  boxShadow: [
+                    BoxShadow(color: c.sombra, blurRadius: 44, offset: const Offset(0, 18)),
+                  ],
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Container(
+                          width: 34,
+                          height: 34,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: c.okSuave,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: izIcone('certo', 18, c.ok),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const SizedBox(height: 1),
+                              Text('Gravação salva',
+                                  style: izTexto(14, c.texto, w: FontWeight.w800)),
+                              const SizedBox(height: 2),
+                              Text(nome, style: izTexto(12.4, c.texto2, lh: 17)),
+                            ],
+                          ),
+                        ),
+                        IzSobre(
+                          aoTocar: () => izideskGravacaoSalva.value = null,
+                          builder: (sobre) => Container(
+                            width: 24,
+                            height: 24,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: sobre ? c.quieto : Colors.transparent,
+                              borderRadius: BorderRadius.circular(7),
+                            ),
+                            child: izIcone('fechar', 14, c.apagado),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: IzSobre(
+                        aoTocar: () => izideskAbreAPastaDaGravacao(caminho),
+                        builder: (sobre) => Container(
+                          height: 32,
+                          padding: const EdgeInsets.symmetric(horizontal: 14),
+                          decoration: BoxDecoration(
+                            color: sobre ? c.ciano.withOpacity(0.88) : c.ciano,
+                            borderRadius: BorderRadius.circular(9),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              izIcone('pasta', 15, Colors.white),
+                              const SizedBox(width: 6),
+                              Text('Abrir pasta',
+                                  style: izTexto(12.6, Colors.white, w: FontWeight.w700)),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }

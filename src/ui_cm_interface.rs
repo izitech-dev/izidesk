@@ -149,6 +149,9 @@ pub struct Client {
     pub from_switch: bool,
     pub in_voice_call: bool,
     pub incoming_voice_call: bool,
+    /// IZIDESK: o técnico está gravando esta sessão (o cartão "Suporte conectado" avisa).
+    #[serde(default)]
+    pub izidesk_gravando: bool,
     #[serde(skip)]
     #[cfg(not(any(target_os = "ios")))]
     tx: UnboundedSender<Data>,
@@ -261,6 +264,7 @@ impl<T: InvokeUiCM> ConnectionManager<T> {
             tx,
             in_voice_call: false,
             incoming_voice_call: false,
+            izidesk_gravando: false,
         };
         CLIENTS
             .write()
@@ -335,6 +339,16 @@ impl<T: InvokeUiCM> ConnectionManager<T> {
         if let Some(client) = CLIENTS.write().unwrap().get_mut(&id) {
             client.incoming_voice_call = true;
             client.in_voice_call = false;
+            self.ui_handler.update_voice_call_state(client);
+        }
+    }
+
+    /// IZIDESK: o técnico começou ou parou de gravar. Vai à tela pelo mesmo aviso do estado da
+    /// chamada de voz (que leva o atendimento inteiro); o cartão lê `izidesk_gravando`.
+    #[cfg(not(target_os = "ios"))]
+    fn izidesk_gravando(&self, id: i32, sim: bool) {
+        if let Some(client) = CLIENTS.write().unwrap().get_mut(&id) {
+            client.izidesk_gravando = sim;
             self.ui_handler.update_voice_call_state(client);
         }
     }
@@ -672,6 +686,9 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
                                 }
                                 Data::CloseVoiceCall(reason) => {
                                     self.cm.voice_call_closed(self.conn_id, reason.as_str());
+                                }
+                                Data::IzideskGravando(sim) => {
+                                    self.cm.izidesk_gravando(self.conn_id, sim);
                                 }
                                 #[cfg(target_os = "windows")]
                                 Data::ClipboardNonFile(_) => {

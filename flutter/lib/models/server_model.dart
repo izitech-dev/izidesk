@@ -769,6 +769,14 @@ class ServerModel with ChangeNotifier {
       if (index != -1) {
         _clients[index].inVoiceCall = client.inVoiceCall;
         _clients[index].incomingVoiceCall = client.incomingVoiceCall;
+        // IZIDESK: o mesmo aviso traz a gravação; começou a gravar, o cartão abre e avisa.
+        final comecouAGravar =
+            client.izideskGravando && !_clients[index].izideskGravando;
+        _clients[index].izideskGravando = client.izideskGravando;
+        if (comecouAGravar && izideskCliente) {
+          izideskCartaoGravacao.value++;
+          showCmWindow();
+        }
         if (client.incomingVoiceCall) {
           if (isAndroid) {
             showVoiceCallDialog(client);
@@ -839,6 +847,8 @@ class Client {
   bool fromSwitch = false;
   bool inVoiceCall = false;
   bool incomingVoiceCall = false;
+  // IZIDESK: o técnico está gravando esta sessão (o cartão "Suporte conectado" avisa).
+  bool izideskGravando = false;
 
   RxInt unreadChatMessageCount = 0.obs;
 
@@ -868,6 +878,7 @@ class Client {
     fromSwitch = json['from_switch'];
     inVoiceCall = json['in_voice_call'];
     incomingVoiceCall = json['incoming_voice_call'];
+    izideskGravando = json['izidesk_gravando'] ?? false;
   }
 
   Map<String, dynamic> toJson() {
@@ -893,6 +904,7 @@ class Client {
     data['from_switch'] = fromSwitch;
     data['in_voice_call'] = inVoiceCall;
     data['incoming_voice_call'] = incomingVoiceCall;
+    data['izidesk_gravando'] = izideskGravando;
     return data;
   }
 
