@@ -182,7 +182,10 @@ Future<bool> izideskPergunta({
 }) async {
   final resposta = await gFFI.dialogManager.show<bool>((setState, close, context) {
     final c = IzCores.of(context);
-    return Container(
+    return _IzPerguntaDialogo(
+      aoConfirmar: () => close(true),
+      aoCancelar: () => close(false),
+      corpo: Container(
       color: const Color(0x590B1B33),
       alignment: Alignment.center,
       child: Focus(
@@ -283,9 +286,24 @@ Future<bool> izideskPergunta({
           ),
         ),
       ),
+      ),
     );
   });
   return resposta == true;
+}
+
+/// O gerenciador de diálogos do motor só aceita o diálogo dele; este o estende para desenhar a
+/// pergunta no padrão do Console (Enter e Esc ficam com a própria pergunta).
+class _IzPerguntaDialogo extends CustomAlertDialog {
+  final Widget corpo;
+  const _IzPerguntaDialogo({
+    required this.corpo,
+    required Function() aoConfirmar,
+    required Function() aoCancelar,
+  }) : super(content: const SizedBox.shrink(), onSubmit: aoConfirmar, onCancel: aoCancelar);
+
+  @override
+  Widget build(BuildContext context) => corpo;
 }
 
 // ---------------------------------------------------------------- as abas da janela
