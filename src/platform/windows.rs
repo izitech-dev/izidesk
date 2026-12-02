@@ -708,11 +708,23 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
     // IZIDESK: o último console diferente que o diário já registrou (o caminho do tempo esgotado
     // roda várias vezes por segundo).
     let mut console_avisado: Option<u32> = None;
+    // IZIDESK: desde quando a sessão atendida existe, mas sem tela (fora da lista de sessões).
+    let mut sem_tela_desde: Option<std::time::Instant> = None;
+    // IZIDESK: a lista de sessões gravada para o IZIDESK de dentro das sessões, e quando conferiu.
+    let mut sessoes_gravadas: Option<(String, u64)> = None;
+    let mut sessoes_conferidas_em: Option<std::time::Instant> = None;
     loop {
         let sids: Vec<_> = get_available_sessions(false)
             .iter()
             .map(|e| e.sid)
             .collect();
+        if hbb_common::config::is_incoming_only()
+            && sessoes_conferidas_em
+                .map_or(true, |t| t.elapsed() >= std::time::Duration::from_secs(2))
+        {
+            sessoes_conferidas_em = Some(std::time::Instant::now());
+            izidesk_grava_sessoes_do_servico(&mut sessoes_gravadas);
+        }
         // IZIDESK: a sessão atendida existe enquanto tiver o winlogon. A lista acima não basta:
         // vista do serviço, um posto do ASTER aparece como sessão desconectada e fica de fora
         // (era o que fazia o IZIDESK voltar sozinho ao posto principal 5 s depois da troca).
@@ -722,6 +734,19 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
             sids_com_ela = reais.clone();
             sumiu_em = None;
         }
+        // IZIDESK: a sessão atendida continua existindo, mas foi para o segundo plano (a troca de
+        // usuário sem sair, ou o acesso remoto desconectado): ela não tem mais tela, e a imagem
+        // fica preta. Na lista ficam só as sessões com tela (o console, o acesso remoto ativo e
+        // os postos do ASTER); fora dela por 5 s, o IZIDESK vai para o console, mesmo com
+        // atendimento. O Operador volta sozinho na sessão nova. Os 5 s dão tempo ao posto do
+        // ASTER que acabou de nascer (ele entra na lista quando o mutesv.exe dele sobe).
+        if !existe || sids.contains(&session_id) {
+            sem_tela_desde = None;
+        } else if sem_tela_desde.is_none() {
+            sem_tela_desde = Some(std::time::Instant::now());
+        }
+        let sem_tela = sem_tela_desde
+            .map_or(false, |d| d.elapsed() >= std::time::Duration::from_secs(5));
         if !existe || !is_share_rdp() {
             // IZIDESK: a sessão atendida acabou (um logoff). Logo em seguida o Windows cria a tela
             // de login daquele lugar: no ASTER, uma sessão nova para o mesmo posto (em 1 s, nos
@@ -819,6 +844,18 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
                                             "troca pedida da sessão {} para a {}: recusada, a {} não existe mais",
                                             session_id, usid, usid
                                         ));
+                                    } else if session_id != usid
+                                        && !get_available_sessions(false)
+                                            .iter()
+                                            .any(|e| e.sid == usid)
+                                    {
+                                        // IZIDESK: a sessão existe, mas sem tela (um acesso
+                                        // remoto desconectado): o IZIDESK abriria nela e a imagem
+                                        // não viria. A lista do Operador já não a mostra.
+                                        crate::izidesk_diario::servico(&format!(
+                                            "troca pedida da sessão {} para a {}: recusada, a {} está desconectada (sem tela)",
+                                            session_id, usid, usid
+                                        ));
                                     } else if session_id != usid {
                                         log::info!(
                                             "session changed from {} to {}",
@@ -852,11 +889,13 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
                         continue;
                     }
                     let mut close_sent = false;
-                    // IZIDESK: com alguém sendo atendido, e a sessão dele ainda existindo, o
-                    // IZIDESK não muda de sessão sozinho (no ASTER, o console chegou a pular para
-                    // outro posto por 12 s). Só a lista do Operador troca a sessão.
+                    // IZIDESK: com alguém sendo atendido, e a sessão dele ainda existindo com tela,
+                    // o IZIDESK não muda de sessão sozinho (no ASTER, o console chegou a pular para
+                    // outro posto por 12 s). Só a lista do Operador troca a sessão. Sem tela há
+                    // 5 s (a troca de usuário sem sair), vai para o console.
                     let atendendo = tmp != session_id
                         && stored_usid != Some(session_id)
+                        && !sem_tela
                         && (sids.contains(&session_id) || reais.contains(&session_id))
                         && ipc::get_controlled_session_count(1000).await.unwrap_or(0) > 0;
                     if atendendo && console_avisado != Some(tmp) {
@@ -866,12 +905,26 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
                             tmp, session_id
                         ));
                     }
-                    if tmp != session_id && stored_usid != Some(session_id) && !atendendo {
+                    if tmp != session_id
+                        && (stored_usid != Some(session_id) || sem_tela)
+                        && !atendendo
+                    {
                         log::info!("session changed from {} to {}", session_id, tmp);
                         crate::izidesk_diario::servico(&format!(
-                            "o console foi da sessão {} para a {}; o IZIDESK foi junto",
-                            session_id, tmp
+                            "{}; o IZIDESK foi junto",
+                            if sem_tela {
+                                format!(
+                                    "a sessão {} ficou sem tela (troca de usuário ou acesso remoto desconectado) e o console está na {}",
+                                    session_id, tmp
+                                )
+                            } else {
+                                format!("o console foi da sessão {} para a {}", session_id, tmp)
+                            }
                         ));
+                        if sem_tela {
+                            stored_usid = None;
+                            sem_tela_desde = None;
+                        }
                         console_avisado = None;
                         session_id = tmp;
                         let count = ipc::get_port_forward_session_count(1000).await.unwrap_or(0);
@@ -881,10 +934,15 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
                         }
                     }
                     let mut exit_code: DWORD = 0;
-                    if h_process.is_null()
-                        || (GetExitCodeProcess(h_process, &mut exit_code) == TRUE
-                            && exit_code != STILL_ACTIVE
-                            && CloseHandle(h_process) == TRUE)
+                    // IZIDESK: enquanto espera a sessão que nasce no lugar da que acabou, não tenta
+                    // abrir o IZIDESK na que acabou (eram 15 tentativas em 5 s, "No process
+                    // winlogon.exe"). A conferência vem antes, para não fechar o processo sem
+                    // abrir outro.
+                    if izidesk_sessoes_reais().contains(&session_id)
+                        && (h_process.is_null()
+                            || (GetExitCodeProcess(h_process, &mut exit_code) == TRUE
+                                && exit_code != STILL_ACTIVE
+                                && CloseHandle(h_process) == TRUE))
                     {
                         match launch_server(session_id, !close_sent).await {
                             Ok(ptr) => {
@@ -1347,9 +1405,92 @@ pub fn izidesk_sessoes_para_o_diario() -> String {
         .join(", ")
 }
 
+/// IZIDESK: a lista de sessões que o serviço vê, gravada para o IZIDESK que está dentro de uma
+/// sessão. O serviço roda na sessão 0, onde o Windows não passa pela maquiagem do ASTER: ali ele
+/// sabe qual é o console de verdade e quais sessões estão desconectadas. Primeira linha: a hora
+/// (segundos desde 1970); depois, uma linha por sessão: "sid|tipo|usuário".
+const IZIDESK_ARQUIVO_DAS_SESSOES: &str = "izidesk-sessoes";
+/// Mais velha que isso, a lista do serviço não vale (o serviço regrava a cada 10 s no máximo).
+const IZIDESK_SESSOES_VALEM_POR: u64 = 30;
+
+fn izidesk_agora() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// IZIDESK, no serviço: grava a lista de sessões quando ela muda (e a cada 10 s, para mostrar que
+/// segue valendo). [ultima] guarda o que foi gravado e quando.
+fn izidesk_grava_sessoes_do_servico(ultima: &mut Option<(String, u64)>) {
+    let corpo = get_available_sessions(true)
+        .iter()
+        .map(|s| format!("{}|{}", s.sid, s.name))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let agora = izidesk_agora();
+    if let Some((antes, quando)) = ultima.as_ref() {
+        if *antes == corpo && agora.saturating_sub(*quando) < 10 {
+            return;
+        }
+    }
+    let caminho = hbb_common::config::Config::path(IZIDESK_ARQUIVO_DAS_SESSOES);
+    if let Some(pasta) = caminho.parent() {
+        std::fs::create_dir_all(pasta).ok();
+    }
+    // Grava num arquivo ao lado e troca, para quem lê nunca pegar a lista pela metade.
+    let ao_lado = caminho.with_extension("novo");
+    if std::fs::write(&ao_lado, format!("{agora}\n{corpo}")).is_ok()
+        && std::fs::rename(&ao_lado, &caminho).is_ok()
+    {
+        *ultima = Some((corpo, agora));
+    }
+}
+
+/// IZIDESK, dentro de uma sessão: a lista que o serviço gravou, se for recente: (sessão, nome).
+fn izidesk_sessoes_do_servico() -> Option<Vec<(u32, String)>> {
+    let texto =
+        std::fs::read_to_string(hbb_common::config::Config::path(IZIDESK_ARQUIVO_DAS_SESSOES))
+            .ok()?;
+    let mut linhas = texto.lines();
+    let quando: u64 = linhas.next()?.trim().parse().ok()?;
+    if izidesk_agora().saturating_sub(quando) > IZIDESK_SESSOES_VALEM_POR {
+        return None;
+    }
+    let mut lista = vec![];
+    for linha in linhas {
+        let (sid, nome) = linha.split_once('|')?;
+        lista.push((sid.trim().parse::<u32>().ok()?, nome.trim_end().to_owned()));
+    }
+    if lista.is_empty() {
+        None
+    } else {
+        Some(lista)
+    }
+}
+
 pub fn get_available_sessions(name: bool) -> Vec<WindowsSession> {
     extern "C" {
         fn get_available_session_ids(buf: *mut wchar_t, buf_size: c_int, include_rdp: bool);
+    }
+    // IZIDESK: dentro de um posto do ASTER, o Windows maquiado não conhece as outras sessões nem o
+    // estado delas (um acesso remoto desconectado entrava na lista como posto, e o console aparecia
+    // como o próprio posto). Dentro de uma sessão, no Cliente instalado, vale a lista do serviço;
+    // sem ela (o serviço parado, a lista velha), a de sempre.
+    if hbb_common::config::is_incoming_only()
+        && get_current_process_session_id().map_or(false, |s| s != 0)
+        && is_installed()
+    {
+        if let Some(lista) = izidesk_sessoes_do_servico() {
+            return lista
+                .into_iter()
+                .map(|(sid, nome)| WindowsSession {
+                    sid,
+                    name: if name { nome } else { "".to_owned() },
+                    ..Default::default()
+                })
+                .collect();
+        }
     }
     const BUF_SIZE: c_int = 1024;
     let mut buf: Vec<wchar_t> = vec![0; BUF_SIZE as usize];

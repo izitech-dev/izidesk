@@ -449,6 +449,11 @@ final Map<String, String> _izideskTrocandoPara = {};
 /// Quem saiu do Windows na sessão atendida, por motor: (usuário, tipo da sessão).
 final Map<String, (String, String)> _izideskSaiu = {};
 
+/// A sessão atendida que foi para o segundo plano (trocaram de usuário sem sair), por motor: (de
+/// quem, número). Ela continua existindo, mas sem tela: a imagem fica preta até o IZIDESK ir para
+/// a sessão que está na tela.
+final Map<String, (String, int)> _izideskFoiParaOFundo = {};
+
 /// O cartão que está na tela enquanto o IZIDESK volta à Estação. É uma camada do próprio
 /// Operador por cima da sessão ([IzideskCamadaDaVolta]), não um diálogo do motor: o motor fecha
 /// todos os diálogos quando a conexão chega, e o cartão sumia sem o IZIDESK saber.
@@ -588,6 +593,30 @@ void izideskAoReceberSessoes(String motor, String json) {
 
   // A pessoa voltou a entrar: o logoff não vale mais para o cartão da volta.
   if (daquiAgora != null && !daquiAgora.naTelaDeLogin) _izideskSaiu.remove(motor);
+
+  // A sessão atendida saiu da lista sem acabar: trocaram de usuário sem sair. A imagem fica
+  // preta; o cartão entra na hora, e o IZIDESK da Estação vai para a sessão da tela em segundos.
+  final fundo = _izideskFoiParaOFundo[motor];
+  if (fundo != null && daquiAgora != null && daquiAgora.sid == fundo.$2) {
+    // Trocaram de volta antes de o IZIDESK mudar: a mesma sessão está na tela de novo.
+    izideskAcabouAVolta(motor, como: 'a sessão voltou para a tela');
+  } else if (daquiAntes != null && daquiAgora == null && !izideskTemVolta(motor)) {
+    _izideskFoiParaOFundo[motor] =
+        (daquiAntes.naTelaDeLogin ? 'tela de login' : daquiAntes.usuario, daquiAntes.sid);
+    izideskDiario('${_izNomeDaEstacao(motor)}: a sessão ${daquiAntes.sid} '
+        '(${daquiAntes.rotulo}) foi para o segundo plano; cartão da volta na tela');
+    izideskMostraVolta(motor);
+    // A Estação muda de sessão em até 5 s e a conexão volta. Se nada disso começar em 20 s (uma
+    // Estação de versão anterior fica na sessão sem tela), o cartão sai e não prende o mouse.
+    final geracao = izideskGeracaoDaVolta(motor);
+    Timer(const Duration(seconds: 20), () {
+      if (geracao == null || izideskGeracaoDaVolta(motor) != geracao) return;
+      _izideskFoiParaOFundo.remove(motor);
+      _izideskTiraVolta(motor);
+      izideskDiario('${_izNomeDaEstacao(motor)}: a Estação não mudou de sessão em 20 s; '
+          'cartão da volta retirado');
+    });
+  }
 
   // Entrou outra pessoa: o botão Trocar de sessão aparece, e o aviso só nessa hora.
   if (antes.lista.length == 1 && novas.lista.length > 1 && daquiAgora != null) {
@@ -762,6 +791,17 @@ void _izideskEntraNa(String motor, SessionID sessionId, IzSessao sessao, int atu
       'No computador atendido, o IZIDESK está mudando para essa sessão. Leva alguns segundos.',
     );
   }
+  final fundo = _izideskFoiParaOFundo[motor]?.$1;
+  if (fundo != null) {
+    return (
+      'Trocaram de usuário em ${_izNomeDaEstacao(motor)}',
+      fundo == 'tela de login'
+          ? 'A tela de login foi para o segundo plano. O IZIDESK está indo para a tela que está '
+              'aberta agora no computador.'
+          : 'A sessão de $fundo continua aberta, mas sem tela. O IZIDESK está indo para a tela '
+              'que está aberta agora no computador.',
+    );
+  }
   final saiu = _izideskSaiu[motor];
   if (saiu != null) {
     return (
@@ -807,6 +847,7 @@ void izideskAcabouAVolta(String motor, {String como = 'a imagem chegou'}) {
   final volta = izideskVoltas.value[motor];
   _izideskTrocandoPara.remove(motor);
   _izideskSaiu.remove(motor);
+  _izideskFoiParaOFundo.remove(motor);
   if (volta == null) return;
   _izideskTiraVolta(motor);
   final segundos = DateTime.now().difference(volta.desde).inMilliseconds / 1000;
@@ -860,13 +901,18 @@ Future<void> izideskAvisoFinal(
   required VoidCallback aoFechar,
   required VoidCallback aoTentar,
 }) async {
+  final desde = izideskVoltas.value[motor]?.desde;
   _izideskTiraVolta(motor);
   _izideskTrocandoPara.remove(motor);
   _izideskSaiu.remove(motor);
+  _izideskFoiParaOFundo.remove(motor);
   final nome = _izNomeDaEstacao(motor);
+  final tentando = desde == null
+      ? 'sem cartão da volta'
+      : '${DateTime.now().difference(desde).inSeconds} s tentando';
   izideskDiario(daSenha
       ? '$nome: aviso "A senha não foi aceita" (a Plataforma não tinha uma senha que a Estação aceitasse)'
-      : '$nome: aviso "A Estação não voltou" (1 minuto tentando)');
+      : '$nome: aviso "A Estação não voltou" ($tentando)');
   izideskTrazAbaParaFrente?.call(motor);
   dialogManager.dismissAll();
   final resposta = await dialogManager.show<bool>((setState, close, context) {

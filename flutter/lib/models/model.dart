@@ -1097,13 +1097,18 @@ class FfiModel with ChangeNotifier {
   void _izideskVolta(SessionID sessionId, String peerId,
       OverlayDialogManager dialogManager, bool hasRetry) {
     final agora = DateTime.now();
-    if (_izideskQuedaDesde == null) {
+    final primeiraQueda = _izideskQuedaDesde == null;
+    if (primeiraQueda) {
       _izideskQuedaDesde = agora;
       _izideskTentativas = 0;
     }
     _timer?.cancel();
     _timer = null;
-    if (!hasRetry || agora.difference(_izideskQuedaDesde!) > const Duration(seconds: 60)) {
+    // Já voltando, qualquer erro conta como mais uma tentativa até 1 minuto: no logoff, a Estação
+    // fica uns segundos fora do servidor do IZIDESK, e o motor responde "Please try later" sem
+    // oferecer nova tentativa (era o aviso final aos 19 s).
+    final tenta = hasRetry || !primeiraQueda;
+    if (!tenta || agora.difference(_izideskQuedaDesde!) > const Duration(seconds: 60)) {
       _izideskQuedaDesde = null;
       _izideskTentativas = 0;
       _reconnects = 1;
