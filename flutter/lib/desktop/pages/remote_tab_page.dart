@@ -279,8 +279,26 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
                   labelGetter: DesktopTab.tablabelGetter,
                 ),
               ),
-              // O aviso "Gravação salva", no canto de baixo da sessão.
-              const Positioned(right: 16, bottom: 16, child: IzideskAvisoDeGravacao()),
+              // Os avisos do canto de baixo da sessão: o da sessão (alguém entrou, tela de login;
+              // só na aba da Estação dele) e "Gravação salva".
+              Positioned(
+                right: 16,
+                bottom: 16,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Obx(() {
+                      final estado = tabController.state.value;
+                      final ativa = estado.selected >= 0 && estado.selected < estado.tabs.length
+                          ? estado.selectedTabInfo.key
+                          : null;
+                      return IzideskAvisoDaSessao(abaAtiva: ativa);
+                    }),
+                    const IzideskAvisoDeGravacao(),
+                  ],
+                ),
+              ),
             ],
           ),
         ),
@@ -524,6 +542,8 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
   }
 
   void onRemoveId(String id) async {
+    // IZIDESK Operador: a aba da Estação fechou; o que se sabia das sessões dela sai.
+    if (izideskOperador) izideskEsqueceSessao(id);
     if (izideskOperador && tabController.state.value.tabs.isEmpty) {
       // IZIDESK Operador: a janela nunca fica vazia; a última aba fechada volta a ser
       // "Nova Conexão". Fechar a janela é pelo X do cabeçalho.

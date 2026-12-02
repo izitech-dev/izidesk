@@ -975,6 +975,16 @@ impl InvokeUiSession for FlutterHandler {
         );
     }
 
+    fn izidesk_sessoes(&self, sessoes: &WindowsSessions) {
+        let lista: Vec<serde_json::Value> = sessoes
+            .sessions
+            .iter()
+            .map(|s| serde_json::json!({ "sid": s.sid, "nome": s.name }))
+            .collect();
+        let corpo = serde_json::json!({ "atual": sessoes.current_sid, "lista": lista }).to_string();
+        self.push_event("izidesk_sessoes", &[("sessoes", &corpo)], &[]);
+    }
+
     fn is_multi_ui_session(&self) -> bool {
         self.session_handlers.read().unwrap().len() > 1
     }

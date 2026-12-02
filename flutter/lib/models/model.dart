@@ -124,6 +124,8 @@ class FfiModel with ChangeNotifier {
   Timer? _restartReconnectDelayTimer;
   var _reconnects = 1;
   DateTime? _offlineReconnectStartTime;
+  // IZIDESK Operador: desde quando a conexão está caída (a volta à Estação, sem aviso de erro).
+  DateTime? _izideskQuedaDesde;
   bool _androidDocumentPickerActive = false;
   bool _androidDocumentPickerInterruptedConnection = false;
   bool _viewOnly = false;
@@ -371,6 +373,9 @@ class FfiModel with ChangeNotifier {
         handleToast(evt, sessionId, peerId);
       } else if (name == 'set_multiple_windows_session') {
         handleMultipleWindowsSession(evt, sessionId, peerId);
+      } else if (name == 'izidesk_sessoes') {
+        // IZIDESK Operador: alguém entrou ou saiu do Windows na Estação.
+        izideskAoReceberSessoes(peerId, '${evt['sessoes'] ?? ''}');
       } else if (name == 'peer_info') {
         handlePeerInfo(evt, peerId, false);
         _izideskAgendaMiniatura(sessionId);
@@ -922,6 +927,11 @@ class FfiModel with ChangeNotifier {
     if (parent.target == null) return;
     final dialogManager = parent.target!.dialogManager;
     final sessions = evt['windows_sessions'];
+    // IZIDESK Operador: "Quem você vai atender?" (amostra aprovada sessoes-v1).
+    if (izideskOperador) {
+      izideskAoPedirEscolha(peerId, sessionId, dialogManager, '$sessions');
+      return;
+    }
     final title = translate('Multiple Windows sessions found');
     final text = translate('Please select the session you want to connect to');
     final type = "";
@@ -962,8 +972,12 @@ class FfiModel with ChangeNotifier {
 
     // IZIDESK Operador: o aviso de uma sessão aparece na página dela. Se a aba dela não estiver
     // na frente, ela vem para a frente, senão o aviso fica escondido e rouba o foco.
+    // A queda de conexão e a senha que mudou voltam sozinhas, sem aviso: aí a aba só vem para a
+    // frente se aparecer o aviso final ("A Estação não voltou", "A senha não foi aceita").
     if (izideskOperador &&
         type != 'restarting' &&
+        type != 're-input-password' &&
+        title != 'Connection Error' &&
         text != kMsgboxTextWaitingForImage) {
       izideskTrazAbaParaFrente?.call(peerId);
     }
@@ -971,10 +985,26 @@ class FfiModel with ChangeNotifier {
     if (type == 're-input-password') {
       // IZIDESK Operador: a senha vem da Plataforma; se a Estação a trocou, busca a atual e
       // entra de novo antes de mostrar o aviso.
-      void avisa() => wrongPasswordDialog(sessionId, dialogManager, type, title, text);
-      if (!(izideskOperador &&
-          izideskEntraDeNovo(peerId, sessionId, aoDesistir: avisa))) {
-        avisa();
+      if (izideskOperador) {
+        // Sem a senha atual depois de duas buscas: "A senha não foi aceita".
+        void desiste() {
+          izideskAvisoFinal(dialogManager,
+              motor: peerId,
+              daSenha: true,
+              aoFechar: () => closeConnection(sessionId: sessionId),
+              aoTentar: () {
+                izideskEsqueceTentativasDeSenha(peerId);
+                if (!izideskEntraDeNovo(peerId, sessionId, aoDesistir: desiste)) {
+                  desiste();
+                }
+              });
+        }
+
+        if (!izideskEntraDeNovo(peerId, sessionId, aoDesistir: desiste)) {
+          desiste();
+        }
+      } else {
+        wrongPasswordDialog(sessionId, dialogManager, type, title, text);
       }
     } else if (type == 'input-2fa') {
       enter2FaDialog(sessionId, dialogManager);
@@ -1032,8 +1062,46 @@ class FfiModel with ChangeNotifier {
       if (!hasRetry) {
         hasRetry = shouldAutoRetryOnOffline(type, title, text);
       }
+      // IZIDESK Operador: a conexão caiu (troca de sessão, logoff, queda). No lugar do aviso de
+      // erro, o cartão da volta, e as tentativas seguem sozinhas.
+      if (izideskOperador &&
+          title == 'Connection Error' &&
+          (hasRetry || _izideskQuedaDesde != null)) {
+        _izideskVolta(sessionId, peerId, dialogManager, hasRetry);
+        return;
+      }
       showMsgBox(sessionId, type, title, text, link, hasRetry, dialogManager);
     }
+  }
+
+  /// IZIDESK Operador: "Entrando na sessão de …", "… saiu do Windows" ou "Reconectando", com as
+  /// tentativas a 1, 2, 4 e depois a cada 8 segundos. Passado 1 minuto sem voltar (ou se o motor
+  /// desistir antes), "A Estação não voltou", com Tentar de novo também pelo servidor do IZIDESK.
+  void _izideskVolta(SessionID sessionId, String peerId,
+      OverlayDialogManager dialogManager, bool hasRetry) {
+    final agora = DateTime.now();
+    _izideskQuedaDesde ??= agora;
+    _timer?.cancel();
+    _timer = null;
+    if (!hasRetry || agora.difference(_izideskQuedaDesde!) > const Duration(seconds: 60)) {
+      _izideskQuedaDesde = null;
+      _reconnects = 1;
+      izideskAvisoFinal(dialogManager,
+          motor: peerId,
+          daSenha: false,
+          aoFechar: () => closeConnection(sessionId: sessionId),
+          aoTentar: () {
+            _reconnects = 1;
+            _offlineReconnectStartTime = null;
+            reconnect(dialogManager, sessionId, true);
+          });
+      return;
+    }
+    izideskMostraVolta(dialogManager, peerId);
+    _timer = Timer(Duration(seconds: _reconnects), () {
+      reconnect(dialogManager, sessionId, false);
+    });
+    _reconnects = min(_reconnects * 2, 8);
   }
 
   void resetRestartReconnectState() {
@@ -1182,6 +1250,12 @@ class FfiModel with ChangeNotifier {
     bind.sessionReconnect(sessionId: sessionId, forceRelay: forceRelay);
     clearPermissions();
     dialogManager.dismissAll();
+    // IZIDESK Operador: durante a volta à Estação o cartão continua na tela a cada tentativa.
+    final motor = parent.target?.id ?? '';
+    if (izideskOperador && izideskCartaoDaVolta.containsKey(motor)) {
+      izideskMostraVolta(dialogManager, motor);
+      return;
+    }
     dialogManager.showLoading(translate('Connecting...'),
         onCancel: closeConnection);
   }
@@ -1248,7 +1322,10 @@ class FfiModel with ChangeNotifier {
     }
 
     if (waitForFirstImage.isFalse) return;
-    dialogManager.show(
+    // IZIDESK Operador: com o cartão da volta na tela, ele fica até a primeira imagem.
+    final comCartao =
+        izideskOperador && izideskCartaoDaVolta.containsKey(parent.target?.id ?? '');
+    if (!comCartao) dialogManager.show(
       (setState, close, context) => CustomAlertDialog(
           title: null,
           content: SelectionArea(child: msgboxContent(type, title, text)),
@@ -1514,6 +1591,7 @@ class FfiModel with ChangeNotifier {
       if (displays.isNotEmpty) {
         _reconnects = 1;
         _offlineReconnectStartTime = null;
+        _izideskQuedaDesde = null;
         resetRestartReconnectState();
         waitForFirstImage.value = true;
         isRefreshing = false;
@@ -4396,6 +4474,8 @@ class FFI {
       ffiModel.cancelPendingRestoreTimer();
       ffiModel.resetRestartReconnectState();
       dialogManager.dismissAll();
+      // IZIDESK Operador: a imagem chegou; o cartão da volta sai.
+      if (izideskOperador) izideskAcabouAVolta(dialogManager, id);
       try {
         await canvasModel.updateViewStyle();
         await canvasModel.updateScrollStyle();

@@ -329,6 +329,11 @@ final ValueNotifier<Set<String>> izideskSessoesGravando = ValueNotifier<Set<Stri
 /// As tentativas de entrar de novo com a senha atual, por motor (ver [izideskEntraDeNovo]).
 final Map<String, List<DateTime>> _izideskTentativasDeSenha = {};
 
+/// "Tentar de novo" em "A senha não foi aceita": recomeça a contagem das tentativas.
+void izideskEsqueceTentativasDeSenha(String motor) {
+  _izideskTentativasDeSenha.remove(motor);
+}
+
 /// A Estação respondeu "Senha incorreta" a uma sessão: ela trocou a senha (um logoff, uma troca de
 /// sessão, um reinício) e o Operador ainda tinha a anterior. Pergunta a senha atual à Plataforma e
 /// entra de novo, sem aviso: até duas vezes a cada dois minutos, com uma pausa para a senha nova
@@ -361,6 +366,755 @@ bool izideskEntraDeNovo(String motor, SessionID sessionId,
         remember: false);
   });
   return true;
+}
+
+// ---------------------------------------------------------------- sessões e postos
+//
+// Amostra aprovada sessoes-v1 (v2): quando a Estação tem mais de uma pessoa usando ao mesmo tempo
+// (os postos do ASTER, alguém por RDP), o Operador pergunta quem atender, deixa trocar sem
+// desconectar, segue o posto no logoff e só avisa quando não dá mesmo para voltar.
+
+/// Uma sessão do Windows na Estação: onde ela está e quem está nela.
+class IzSessao {
+  final int sid;
+
+  /// 'principal' (o posto em que o computador liga), 'rdp' (acesso remoto) ou 'posto' (um posto
+  /// do ASTER).
+  final String tipo;
+
+  /// O usuário do Windows; vazio na tela de login.
+  final String usuario;
+  const IzSessao(this.sid, this.tipo, this.usuario);
+
+  /// A Estação manda o nome como "tipo|usuário".
+  factory IzSessao.doMotor(int sid, String nome) {
+    final i = nome.indexOf('|');
+    if (i < 0) return IzSessao(sid, 'principal', nome);
+    return IzSessao(sid, nome.substring(0, i), nome.substring(i + 1));
+  }
+
+  bool get naTelaDeLogin => usuario.isEmpty;
+
+  /// Onde a pessoa está, como a lista mostra.
+  String get onde => switch (tipo) {
+        'rdp' => 'Acesso remoto (RDP)',
+        'posto' => 'Outro posto',
+        _ => 'Posto principal',
+      };
+
+  /// Como a aba e os avisos chamam esta sessão.
+  String get rotulo => naTelaDeLogin ? 'tela de login' : usuario;
+
+  String get iniciais {
+    final partes =
+        usuario.split(RegExp(r'[.\s_\-]+')).where((p) => p.isNotEmpty).toList();
+    if (partes.isEmpty) return '?';
+    if (partes.length == 1) {
+      final p = partes.first;
+      return p.substring(0, math.min(2, p.length)).toUpperCase();
+    }
+    return (partes[0][0] + partes[1][0]).toUpperCase();
+  }
+}
+
+/// O que a Estação contou das sessões dela: a lista e a sessão em que o IZIDESK está agora.
+class IzSessoes {
+  final List<IzSessao> lista;
+  final int atual;
+  const IzSessoes(this.lista, this.atual);
+
+  IzSessao? get daqui {
+    for (final s in lista) {
+      if (s.sid == atual) return s;
+    }
+    return null;
+  }
+
+  bool tem(int sid) => lista.any((s) => s.sid == sid);
+}
+
+/// As sessões de cada Estação aberta (pela ID do motor), atualizadas na hora.
+final ValueNotifier<Map<String, IzSessoes>> izideskSessoesDaEstacao =
+    ValueNotifier<Map<String, IzSessoes>>({});
+
+/// A sessão que o técnico escolheu em cada Estação.
+final Map<String, int> _izideskSessaoEscolhida = {};
+
+/// Para quem o técnico está trocando (o rótulo da sessão escolhida), por motor.
+final Map<String, String> _izideskTrocandoPara = {};
+
+/// Quem saiu do Windows na sessão atendida, por motor: (usuário, tipo da sessão).
+final Map<String, (String, String)> _izideskSaiu = {};
+
+/// O cartão que está na tela enquanto o IZIDESK volta à Estação, por motor: (título, texto).
+final Map<String, (String, String)> izideskCartaoDaVolta = {};
+
+const String kIzideskTagDaVolta = 'izidesk-volta';
+const String _kIzideskTagDaEscolha = 'izidesk-escolha-de-sessao';
+const String _kIzideskTagDoAvisoFinal = 'izidesk-aviso-final';
+
+/// A aba de uma Estação foi fechada: esquece o que se sabia das sessões dela.
+void izideskEsqueceSessao(String motor) {
+  final mapa = Map<String, IzSessoes>.from(izideskSessoesDaEstacao.value)..remove(motor);
+  izideskSessoesDaEstacao.value = mapa;
+  _izideskSessaoEscolhida.remove(motor);
+  _izideskTrocandoPara.remove(motor);
+  _izideskSaiu.remove(motor);
+  izideskCartaoDaVolta.remove(motor);
+  if (izideskAvisoDaSessao.value?.motor == motor) izideskAvisoDaSessao.value = null;
+}
+
+String _izNomeDaEstacao(String motor) {
+  final nome = izideskNomesDasSessoes[motor];
+  return nome == null || nome.isEmpty ? motor : nome;
+}
+
+/// As sessões numa lista vinda do motor: `{"atual":…, "lista":[{"sid":…,"nome":"tipo|usuário"}]}`
+/// ou só a lista, com "sid" e "name" (a da escolha na entrada).
+IzSessoes? _izLeSessoes(String json, {int? atual}) {
+  try {
+    final v = jsonDecode(json);
+    final cru = v is Map ? v['lista'] : v;
+    if (cru is! List) return null;
+    final lista = <IzSessao>[];
+    for (final s in cru) {
+      if (s is! Map) continue;
+      final sid = int.tryParse('${s['sid']}');
+      if (sid == null) continue;
+      lista.add(IzSessao.doMotor(sid, '${s['nome'] ?? s['name'] ?? ''}'));
+    }
+    final agora = v is Map ? int.tryParse('${v['atual']}') : atual;
+    return IzSessoes(lista, agora ?? -1);
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Um aviso do canto da sessão ("Outra pessoa entrou", "Tela de login do posto"). Some em 10 s.
+class IzAvisoDaSessao {
+  final String motor;
+  final String titulo;
+  final String texto;
+  final String icone;
+  const IzAvisoDaSessao(
+      {required this.motor, required this.titulo, required this.texto, required this.icone});
+}
+
+final ValueNotifier<IzAvisoDaSessao?> izideskAvisoDaSessao = ValueNotifier<IzAvisoDaSessao?>(null);
+Timer? _izideskSomeOAvisoDaSessao;
+
+void _izideskAvisa(IzAvisoDaSessao aviso) {
+  izideskAvisoDaSessao.value = aviso;
+  _izideskSomeOAvisoDaSessao?.cancel();
+  _izideskSomeOAvisoDaSessao = Timer(const Duration(seconds: 10), () {
+    if (izideskAvisoDaSessao.value == aviso) izideskAvisoDaSessao.value = null;
+  });
+}
+
+/// A Estação mandou as sessões dela: na entrada e a cada mudança (alguém entrou ou saiu).
+void izideskAoReceberSessoes(String motor, String json) {
+  final novas = _izLeSessoes(json);
+  if (novas == null) return;
+  final antes = izideskSessoesDaEstacao.value[motor];
+  final mapa = Map<String, IzSessoes>.from(izideskSessoesDaEstacao.value);
+  mapa[motor] = novas;
+  izideskSessoesDaEstacao.value = mapa;
+  if (antes == null) return;
+  final daquiAntes = antes.daqui;
+  final daquiAgora = novas.daqui;
+
+  // A pessoa atendida saiu do Windows: a sessão dela foi para a tela de login ou acabou.
+  if (daquiAntes != null && !daquiAntes.naTelaDeLogin && daquiAgora != null) {
+    if (daquiAgora.sid == daquiAntes.sid) {
+      // A mesma sessão foi para a tela de login: o logoff está acontecendo.
+      if (daquiAgora.naTelaDeLogin) {
+        _izideskSaiu[motor] = (daquiAntes.usuario, daquiAntes.tipo);
+      }
+    } else if (daquiAgora.naTelaDeLogin && !novas.tem(daquiAntes.sid)) {
+      // O IZIDESK voltou na tela de login que nasceu no lugar da sessão que acabou (o logoff).
+      final quem = _izideskSaiu[motor]?.$1 ?? daquiAntes.usuario;
+      _izideskSaiu.remove(motor);
+      final doPosto = daquiAgora.tipo == 'posto';
+      _izideskAvisa(IzAvisoDaSessao(
+        motor: motor,
+        icone: 'entrar',
+        titulo: doPosto ? 'Tela de login do posto' : 'Tela de login do Windows',
+        texto: doPosto
+            ? '$quem saiu do Windows. Quando a pessoa entrar de novo neste posto, a sessão continua aqui.'
+            : '$quem saiu do Windows. Quando a pessoa entrar de novo, a sessão continua aqui.',
+      ));
+    }
+  }
+
+  // A pessoa voltou a entrar: o logoff não vale mais para o cartão da volta.
+  if (daquiAgora != null && !daquiAgora.naTelaDeLogin) _izideskSaiu.remove(motor);
+
+  // Entrou outra pessoa: o botão Trocar de sessão aparece, e o aviso só nessa hora.
+  if (antes.lista.length == 1 && novas.lista.length > 1 && daquiAgora != null) {
+    IzSessao? nova;
+    for (final s in novas.lista) {
+      if (!s.naTelaDeLogin && !antes.tem(s.sid)) {
+        nova = s;
+        break;
+      }
+    }
+    if (nova != null) {
+      final onde = switch (nova.tipo) {
+        'rdp' => 'por Acesso remoto (RDP)',
+        'posto' => 'em outro posto deste computador',
+        _ => 'no posto principal',
+      };
+      _izideskAvisa(IzAvisoDaSessao(
+        motor: motor,
+        icone: 'usuarios',
+        titulo: 'Outra pessoa entrou neste computador',
+        texto: '${nova.usuario} entrou $onde. Você continua com ${daquiAgora.rotulo}; '
+            'para atender ${nova.usuario}, use Trocar de sessão.',
+      ));
+    }
+  }
+}
+
+/// A Estação pede a escolha da sessão (na entrada, ou depois de voltar de uma queda). Se o
+/// técnico já tinha escolhido uma sessão, ela é mantida sem perguntar: ainda existe, ele volta
+/// para ela; acabou (um logoff) e o IZIDESK está na tela de login que nasceu no lugar, fica nela.
+void izideskAoPedirEscolha(String motor, SessionID sessionId,
+    OverlayDialogManager dialogManager, String json) {
+  final atual = izideskSessoesDaEstacao.value[motor]?.atual;
+  final sessoes = _izLeSessoes(json, atual: atual);
+  if (sessoes == null || sessoes.lista.isEmpty) return;
+  final escolhida = _izideskSessaoEscolhida[motor];
+  if (escolhida != null) {
+    final daqui = sessoes.daqui;
+    if (sessoes.tem(escolhida) && escolhida != sessoes.atual) {
+      final alvo = sessoes.lista.firstWhere((s) => s.sid == escolhida);
+      _izideskEntraNa(motor, sessionId, dialogManager, alvo, sessoes.atual);
+      return;
+    }
+    if (!sessoes.tem(escolhida) && daqui != null && daqui.naTelaDeLogin) {
+      _izideskSessaoEscolhida[motor] = daqui.sid;
+      bind.sessionSendSelectedSessionId(sessionId: sessionId, sid: '${daqui.sid}');
+      return;
+    }
+  }
+  _izideskMostraEscolha(motor, sessionId, dialogManager, sessoes, naEntrada: true);
+}
+
+/// O botão "Trocar de sessão" da barra: a mesma lista, com "Você está aqui" na sessão atual.
+void izideskAbreTrocaDeSessao(
+    String motor, SessionID sessionId, OverlayDialogManager dialogManager) {
+  final sessoes = izideskSessoesDaEstacao.value[motor];
+  if (sessoes == null || sessoes.lista.length < 2) return;
+  _izideskMostraEscolha(motor, sessionId, dialogManager, sessoes, naEntrada: false);
+}
+
+void _izideskMostraEscolha(String motor, SessionID sessionId,
+    OverlayDialogManager dialogManager, IzSessoes sessoes,
+    {required bool naEntrada}) {
+  // A escolha toma o lugar do que estiver na tela (o cartão da volta, "Conectado, esperando a
+  // imagem"): sem escolher, a Estação não manda imagem.
+  izideskCartaoDaVolta.remove(motor);
+  dialogManager.dismissAll();
+  dialogManager.show((setState, close, context) {
+    void sai() {
+      close();
+      if (naEntrada) closeConnection(sessionId: sessionId);
+    }
+
+    return IzDialogo(
+      aoCancelar: naEntrada ? null : () => close(),
+      corpo: _IzEscolhaDeSessao(
+        sessoes: sessoes,
+        naEntrada: naEntrada,
+        aoSair: sai,
+        aoEscolher: (sessao) {
+          close();
+          _izideskEntraNa(motor, sessionId, dialogManager, sessao, sessoes.atual);
+        },
+      ),
+    );
+  }, tag: _kIzideskTagDaEscolha);
+}
+
+/// Entra na sessão escolhida. Se é a mesma em que o IZIDESK está, a imagem vem na hora; se é
+/// outra, o IZIDESK muda de sessão na Estação, a conexão cai e volta: "Entrando na sessão de …".
+void _izideskEntraNa(String motor, SessionID sessionId, OverlayDialogManager dialogManager,
+    IzSessao sessao, int atual) {
+  _izideskSessaoEscolhida[motor] = sessao.sid;
+  if (sessao.sid != atual) {
+    _izideskTrocandoPara[motor] = sessao.rotulo;
+    izideskCartaoDaVolta.remove(motor);
+    izideskMostraVolta(dialogManager, motor);
+  }
+  bind.sessionSendSelectedSessionId(sessionId: sessionId, sid: '${sessao.sid}');
+}
+
+/// O cartão que fica na tela enquanto a conexão volta, no lugar do aviso de erro: a troca de
+/// sessão, a pessoa que saiu do Windows ou uma queda.
+(String, String) _izideskTextoDaVolta(String motor) {
+  final trocando = _izideskTrocandoPara[motor];
+  if (trocando != null) {
+    return (
+      trocando == 'tela de login' ? 'Entrando na tela de login' : 'Entrando na sessão de $trocando',
+      'No computador atendido, o IZIDESK está mudando para essa sessão. Leva alguns segundos.',
+    );
+  }
+  final saiu = _izideskSaiu[motor];
+  if (saiu != null) {
+    return (
+      '${saiu.$1} saiu do Windows',
+      saiu.$2 == 'posto'
+          ? 'Voltando para a tela de login deste posto. Se a pessoa entrar de novo aqui, você '
+              'continua com ela nesta aba.'
+          : 'Voltando para a tela de login do Windows. Se a pessoa entrar de novo, você continua '
+              'com ela nesta aba.',
+    );
+  }
+  return (
+    'Reconectando à ${_izNomeDaEstacao(motor)}',
+    'A conexão caiu. O IZIDESK está tentando voltar sozinho.',
+  );
+}
+
+/// Mostra (ou mostra de novo, a cada tentativa) o cartão da volta.
+void izideskMostraVolta(OverlayDialogManager dialogManager, String motor) {
+  final (titulo, texto) = izideskCartaoDaVolta[motor] ?? _izideskTextoDaVolta(motor);
+  izideskCartaoDaVolta[motor] = (titulo, texto);
+  dialogManager.dismissAll();
+  dialogManager.show(
+    (setState, close, context) =>
+        IzDialogo(corpo: _IzCartaoDaVolta(titulo: titulo, texto: texto)),
+    tag: kIzideskTagDaVolta,
+  );
+}
+
+/// A conexão voltou: o cartão sai.
+void izideskAcabouAVolta(OverlayDialogManager dialogManager, String motor) {
+  _izideskTrocandoPara.remove(motor);
+  _izideskSaiu.remove(motor);
+  if (izideskCartaoDaVolta.remove(motor) != null) {
+    dialogManager.dismissByTag(kIzideskTagDaVolta);
+  }
+}
+
+/// "A Estação não voltou" (depois de 1 minuto tentando) e "A senha não foi aceita" (depois de
+/// buscar a senha na Plataforma duas vezes): no padrão do Console, com Fechar e Tentar de novo.
+Future<void> izideskAvisoFinal(
+  OverlayDialogManager dialogManager, {
+  required String motor,
+  required bool daSenha,
+  required VoidCallback aoFechar,
+  required VoidCallback aoTentar,
+}) async {
+  izideskCartaoDaVolta.remove(motor);
+  _izideskTrocandoPara.remove(motor);
+  _izideskSaiu.remove(motor);
+  final nome = _izNomeDaEstacao(motor);
+  izideskTrazAbaParaFrente?.call(motor);
+  dialogManager.dismissAll();
+  final resposta = await dialogManager.show<bool>((setState, close, context) {
+    return IzDialogo(
+      aoConfirmar: () => close(true),
+      aoCancelar: () => close(false),
+      corpo: _IzAvisoFinal(
+        icone: daSenha ? 'chave' : 'alerta',
+        titulo: daSenha ? 'A senha não foi aceita' : 'A Estação não voltou',
+        texto: daSenha
+            ? 'O IZIDESK buscou a senha atual da $nome na Plataforma duas vezes e a Estação '
+                'recusou. Feche esta aba e conecte de novo pelo ID.'
+            : '$nome parou de responder e o IZIDESK tentou voltar por 1 minuto. Ela pode ter '
+                'sido desligada ou ficado sem internet.',
+        aoFechar: () => close(false),
+        aoTentar: () => close(true),
+      ),
+    );
+  }, tag: _kIzideskTagDoAvisoFinal);
+  if (resposta == true) {
+    aoTentar();
+  } else if (resposta == false) {
+    aoFechar();
+  }
+}
+
+/// Um diálogo do Operador desenhado inteiro por ele (o gerenciador de diálogos do motor só
+/// aceita o diálogo dele).
+class IzDialogo extends CustomAlertDialog {
+  final Widget corpo;
+  const IzDialogo({Key? key, required this.corpo, Function()? aoConfirmar, Function()? aoCancelar})
+      : super(
+            key: key,
+            content: const SizedBox.shrink(),
+            onSubmit: aoConfirmar,
+            onCancel: aoCancelar);
+
+  @override
+  Widget build(BuildContext context) => corpo;
+}
+
+Widget _izVeu(Widget filho) => Container(
+      color: const Color(0x590B1B33),
+      alignment: Alignment.center,
+      padding: const EdgeInsets.all(16),
+      child: Material(type: MaterialType.transparency, child: filho),
+    );
+
+BoxDecoration _izCaixaDoDialogo(IzCores c) => BoxDecoration(
+      color: c.surf,
+      borderRadius: BorderRadius.circular(16),
+      border: Border.all(color: c.linha, width: 1),
+      boxShadow: [BoxShadow(color: c.sombra, blurRadius: 60, offset: const Offset(0, 24))],
+    );
+
+Widget _izBotao(IzCores c, String texto,
+    {required VoidCallback aoTocar, bool principal = false, String? icone}) {
+  return IzSobre(
+    aoTocar: aoTocar,
+    builder: (sobre) => Container(
+      height: 38,
+      padding: const EdgeInsets.symmetric(horizontal: 18),
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: principal
+            ? (sobre ? c.ciano.withOpacity(0.88) : c.ciano)
+            : (sobre ? c.quieto : c.surf),
+        border: principal ? null : Border.all(color: c.linha2, width: 1),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (icone != null) ...[
+            izIcone(icone, 15, principal ? Colors.white : c.texto2),
+            const SizedBox(width: 7),
+          ],
+          Text(texto,
+              style: izTexto(13.4, principal ? Colors.white : c.texto2, w: FontWeight.w700)),
+        ],
+      ),
+    ),
+  );
+}
+
+/// "Quem você vai atender?": as pessoas usando agora e as telas de login.
+class _IzEscolhaDeSessao extends StatelessWidget {
+  final IzSessoes sessoes;
+  final bool naEntrada;
+  final VoidCallback aoSair;
+  final void Function(IzSessao sessao) aoEscolher;
+  const _IzEscolhaDeSessao({
+    Key? key,
+    required this.sessoes,
+    required this.naEntrada,
+    required this.aoSair,
+    required this.aoEscolher,
+  }) : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    final c = IzCores.of(context);
+    final pessoas = sessoes.lista.where((s) => !s.naTelaDeLogin).toList()
+      ..sort((a, b) {
+        if (a.tipo == 'principal' && b.tipo != 'principal') return -1;
+        if (b.tipo == 'principal' && a.tipo != 'principal') return 1;
+        return a.usuario.toLowerCase().compareTo(b.usuario.toLowerCase());
+      });
+    final logins = sessoes.lista.where((s) => s.naTelaDeLogin).toList();
+    Widget grupo(String texto) => Padding(
+          padding: const EdgeInsets.fromLTRB(2, 12, 2, 5),
+          child: Text(texto.toUpperCase(),
+              style: izTexto(11, c.apagado, w: FontWeight.w700, ls: 0.9)),
+        );
+    return _izVeu(Container(
+      width: 470,
+      constraints: const BoxConstraints(maxHeight: 560),
+      padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
+      decoration: _izCaixaDoDialogo(c),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                    color: c.cianoSuave, borderRadius: BorderRadius.circular(12)),
+                child: izIcone('usuarios', 20, c.ciano),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const SizedBox(height: 2),
+                    Text('Quem você vai atender?',
+                        style: izTexto(17, c.texto, w: FontWeight.w800)),
+                    const SizedBox(height: 4),
+                    Text(
+                        'Este computador está com mais de uma pessoa usando ao mesmo tempo. '
+                        'Escolha a sessão.',
+                        style: izTexto(13.4, c.texto2, lh: 19)),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          Flexible(
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (pessoas.isNotEmpty) grupo('Pessoas usando agora'),
+                  for (final s in pessoas)
+                    _IzLinhaDeSessao(
+                      sessao: s,
+                      aqui: !naEntrada && s.sid == sessoes.atual,
+                      aoEscolher: () => aoEscolher(s),
+                    ),
+                  if (logins.isNotEmpty) grupo('Telas de login'),
+                  for (final s in logins)
+                    _IzLinhaDeSessao(
+                      sessao: s,
+                      aqui: !naEntrada && s.sid == sessoes.atual,
+                      aoEscolher: () => aoEscolher(s),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 18),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              _izBotao(c, naEntrada ? 'Fechar conexão' : 'Cancelar', aoTocar: aoSair),
+            ],
+          ),
+        ],
+      ),
+    ));
+  }
+}
+
+class _IzLinhaDeSessao extends StatelessWidget {
+  final IzSessao sessao;
+  final bool aqui;
+  final VoidCallback aoEscolher;
+  const _IzLinhaDeSessao(
+      {Key? key, required this.sessao, required this.aqui, required this.aoEscolher})
+      : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    final c = IzCores.of(context);
+    final login = sessao.naTelaDeLogin;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: IzSobre(
+        aoTocar: aqui ? null : aoEscolher,
+        builder: (sobre) => Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+          decoration: BoxDecoration(
+            color: sobre && !aqui ? c.cianoTinta : c.surf,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+                color: sobre && !aqui ? c.ciano.withOpacity(0.45) : c.linha, width: 1),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 34,
+                height: 34,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: login ? c.surf3 : c.cianoSuave,
+                  shape: BoxShape.circle,
+                ),
+                child: login
+                    ? izIcone('entrar', 17, c.apagado)
+                    : Text(sessao.iniciais,
+                        style: izTexto(12.5, c.ciano, w: FontWeight.w800)),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(login ? 'Tela de login' : sessao.usuario,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: izTexto(13.6, c.texto, w: FontWeight.w700, lh: 17.7)),
+                    Text(login ? '${sessao.onde} · ninguém entrou' : sessao.onde,
+                        style: izTexto(12, c.apagado, lh: 15.6)),
+                  ],
+                ),
+              ),
+              if (aqui)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 2),
+                  decoration: BoxDecoration(
+                      color: c.okSuave, borderRadius: BorderRadius.circular(999)),
+                  child: Text('Você está aqui', style: izTexto(11, c.ok, w: FontWeight.w700)),
+                )
+              else
+                Opacity(
+                  opacity: sobre ? 1 : 0,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text('Entrar', style: izTexto(12.6, c.ciano, w: FontWeight.w700)),
+                      const SizedBox(width: 3),
+                      izIcone('setaDir', 15, c.ciano),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// O cartão "Entrando na sessão de …" / "… saiu do Windows" / "Reconectando".
+class _IzCartaoDaVolta extends StatefulWidget {
+  final String titulo;
+  final String texto;
+  const _IzCartaoDaVolta({Key? key, required this.titulo, required this.texto})
+      : super(key: key);
+
+  @override
+  State<_IzCartaoDaVolta> createState() => _IzCartaoDaVoltaState();
+}
+
+class _IzCartaoDaVoltaState extends State<_IzCartaoDaVolta> with TickerProviderStateMixin {
+  late final AnimationController _gira =
+      AnimationController(vsync: this, duration: const Duration(seconds: 1))..repeat();
+  late final AnimationController _pisca = AnimationController(
+      vsync: this, duration: const Duration(milliseconds: 1200))
+    ..repeat(reverse: true);
+
+  @override
+  void dispose() {
+    _gira.dispose();
+    _pisca.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = IzCores.of(context);
+    return _izVeu(Container(
+      width: 390,
+      padding: const EdgeInsets.fromLTRB(22, 22, 22, 20),
+      decoration: _izCaixaDoDialogo(c),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 42,
+            height: 42,
+            alignment: Alignment.center,
+            decoration:
+                BoxDecoration(color: c.cianoSuave, borderRadius: BorderRadius.circular(12)),
+            child: RotationTransition(turns: _gira, child: izIcone('girando', 21, c.ciano)),
+          ),
+          const SizedBox(height: 12),
+          Text(widget.titulo,
+              textAlign: TextAlign.center, style: izTexto(16, c.texto, w: FontWeight.w800)),
+          const SizedBox(height: 6),
+          Text(widget.texto,
+              textAlign: TextAlign.center, style: izTexto(13.2, c.texto2, lh: 19)),
+          const SizedBox(height: 14),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              FadeTransition(
+                opacity: Tween<double>(begin: 1, end: 0.25).animate(_pisca),
+                child: Container(
+                  width: 7,
+                  height: 7,
+                  decoration: BoxDecoration(color: c.ciano, shape: BoxShape.circle),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text('Reconectando', style: izTexto(12, c.apagado, w: FontWeight.w600)),
+            ],
+          ),
+        ],
+      ),
+    ));
+  }
+}
+
+/// "A Estação não voltou" / "A senha não foi aceita".
+class _IzAvisoFinal extends StatelessWidget {
+  final String icone;
+  final String titulo;
+  final String texto;
+  final VoidCallback aoFechar;
+  final VoidCallback aoTentar;
+  const _IzAvisoFinal({
+    Key? key,
+    required this.icone,
+    required this.titulo,
+    required this.texto,
+    required this.aoFechar,
+    required this.aoTentar,
+  }) : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    final c = IzCores.of(context);
+    return _izVeu(Container(
+      width: 440,
+      padding: const EdgeInsets.fromLTRB(22, 22, 22, 18),
+      decoration: _izCaixaDoDialogo(c),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                    color: c.ruimSuave, borderRadius: BorderRadius.circular(12)),
+                child: izIcone(icone, 20, c.ruim),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const SizedBox(height: 2),
+                    Text(titulo, style: izTexto(17, c.texto, w: FontWeight.w800)),
+                    const SizedBox(height: 4),
+                    Text(texto, style: izTexto(13.4, c.texto2, lh: 19)),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 18),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              _izBotao(c, 'Fechar', aoTocar: aoFechar),
+              const SizedBox(width: 8),
+              _izBotao(c, 'Tentar de novo',
+                  aoTocar: aoTentar, principal: true, icone: 'recarregar'),
+            ],
+          ),
+        ],
+      ),
+    ));
+  }
 }
 
 /// A gravação que acabou de ser salva (o caminho completo): o aviso "Gravação salva".

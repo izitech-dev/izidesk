@@ -1759,6 +1759,9 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
     #[cfg(all(feature = "vram", feature = "flutter"))]
     fn on_texture(&self, display: usize, texture: *mut c_void);
     fn set_multiple_windows_session(&self, sessions: Vec<WindowsSession>);
+    /// IZIDESK Operador: as sessões do Windows da Estação e a sessão em que ela está agora (na
+    /// entrada e a cada mudança: alguém entrou ou saiu).
+    fn izidesk_sessoes(&self, _sessoes: &WindowsSessions) {}
     fn set_current_display(&self, disp_idx: i32);
     #[cfg(feature = "flutter")]
     fn is_multi_ui_session(&self) -> bool;
@@ -1885,6 +1888,8 @@ impl<T: InvokeUiSession> Interface for Session<T> {
             }
         }
         if !pi.windows_sessions.sessions.is_empty() {
+            // IZIDESK Operador: a lista e a sessão atual chegam antes da escolha.
+            self.ui_handler.izidesk_sessoes(&pi.windows_sessions);
             let selected = self
                 .lc
                 .read()

@@ -15,6 +15,7 @@ import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/remote_page.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
+import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -496,14 +497,29 @@ class _AbaState extends State<_Aba> {
             children: [
               ponto,
               const SizedBox(width: 9),
+              // A Estação e, quando ela conta, a pessoa da sessão: "SERVIDOR-01 · financeiro"
+              // (amostra aprovada sessoes-v1).
               Flexible(
-                child: Text(
-                  _rotulo,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: izTexto(13.4,
-                      widget.ativa ? c.texto : (_sobre ? c.texto2 : c.apagado),
-                      w: FontWeight.w600, ls: -0.15),
+                child: ValueListenableBuilder<Map<String, IzSessoes>>(
+                  valueListenable: izideskSessoesDaEstacao,
+                  builder: (context, sessoes, _) {
+                    final quem = pagina is RemotePage ? sessoes[chave]?.daqui?.rotulo : null;
+                    return Text.rich(
+                      TextSpan(children: [
+                        TextSpan(text: _rotulo),
+                        if (quem != null)
+                          TextSpan(
+                            text: ' · $quem',
+                            style: izTexto(13.4, c.apagado, w: FontWeight.w600, ls: -0.15),
+                          ),
+                      ]),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: izTexto(13.4,
+                          widget.ativa ? c.texto : (_sobre ? c.texto2 : c.apagado),
+                          w: FontWeight.w600, ls: -0.15),
+                    );
+                  },
                 ),
               ),
               // A sessão está sendo gravada (amostra aprovada gravacao-v1).
@@ -698,6 +714,129 @@ class IzideskAvisoDeGravacao extends StatelessWidget {
                       ),
                     ),
                   ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// O aviso do canto da sessão (amostra aprovada sessoes-v1): "Outra pessoa entrou neste
+/// computador" e "Tela de login do posto", com "Trocar de sessão". Só na aba da Estação dele;
+/// some sozinho em 10 segundos.
+class IzideskAvisoDaSessao extends StatelessWidget {
+  final String? abaAtiva;
+  const IzideskAvisoDaSessao({Key? key, required this.abaAtiva}) : super(key: key);
+
+  void _trocaDeSessao(String motor) {
+    izideskAvisoDaSessao.value = null;
+    if (!Get.isRegistered<FFI>(tag: motor)) return;
+    final ffi = Get.find<FFI>(tag: motor);
+    izideskAbreTrocaDeSessao(motor, ffi.sessionId, ffi.dialogManager);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<IzAvisoDaSessao?>(
+      valueListenable: izideskAvisoDaSessao,
+      builder: (context, aviso, _) {
+        if (aviso == null || aviso.motor != abaAtiva) return const SizedBox.shrink();
+        final c = IzCores.of(context);
+        return ValueListenableBuilder<double>(
+          valueListenable: izideskEscala,
+          builder: (context, z, _) => Transform.scale(
+            scale: z,
+            alignment: Alignment.bottomRight,
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Material(
+                type: MaterialType.transparency,
+                child: Container(
+                  width: 370,
+                  padding: const EdgeInsets.fromLTRB(14, 14, 14, 12),
+                  decoration: BoxDecoration(
+                    color: c.surf,
+                    border: Border.all(color: c.linha, width: 1),
+                    borderRadius: BorderRadius.circular(14),
+                    boxShadow: [
+                      BoxShadow(color: c.sombra, blurRadius: 44, offset: const Offset(0, 18)),
+                    ],
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Container(
+                            width: 34,
+                            height: 34,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: c.cianoSuave,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: izIcone(aviso.icone, 18, c.ciano),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const SizedBox(height: 1),
+                                Text(aviso.titulo,
+                                    style: izTexto(14, c.texto, w: FontWeight.w800)),
+                                const SizedBox(height: 2),
+                                Text(aviso.texto, style: izTexto(12.4, c.texto2, lh: 17)),
+                              ],
+                            ),
+                          ),
+                          IzSobre(
+                            aoTocar: () => izideskAvisoDaSessao.value = null,
+                            builder: (sobre) => Container(
+                              width: 24,
+                              height: 24,
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color: sobre ? c.quieto : Colors.transparent,
+                                borderRadius: BorderRadius.circular(7),
+                              ),
+                              child: izIcone('fechar', 14, c.apagado),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: IzSobre(
+                          aoTocar: () => _trocaDeSessao(aviso.motor),
+                          builder: (sobre) => Container(
+                            height: 32,
+                            padding: const EdgeInsets.symmetric(horizontal: 14),
+                            decoration: BoxDecoration(
+                              color: sobre ? c.quieto : c.surf,
+                              border: Border.all(color: c.linha2, width: 1),
+                              borderRadius: BorderRadius.circular(9),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                izIcone('usuarios', 15, c.texto2),
+                                const SizedBox(width: 6),
+                                Text('Trocar de sessão',
+                                    style: izTexto(12.6, c.texto2, w: FontWeight.w700)),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),

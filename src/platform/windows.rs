@@ -696,14 +696,53 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
     let mut h_process = launch_server(session_id, true).await.unwrap_or(NULL);
     let mut incoming = ipc::new_listener(crate::POSTFIX_SERVICE).await?;
     let mut stored_usid = None;
+    // IZIDESK: as sessões da última vez em que a sessão atendida existia, e desde quando ela sumiu.
+    let mut sids_com_ela: Vec<u32> = vec![];
+    let mut sumiu_em: Option<std::time::Instant> = None;
     loop {
         let sids: Vec<_> = get_available_sessions(false)
             .iter()
             .map(|e| e.sid)
             .collect();
+        if sids.contains(&session_id) {
+            sids_com_ela = sids.clone();
+            sumiu_em = None;
+        }
         if !sids.contains(&session_id) || !is_share_rdp() {
-            let current_active_session = unsafe { get_current_session(share_rdp()) };
+            // IZIDESK: a sessão atendida sumiu (um logoff). Logo em seguida o Windows cria a tela
+            // de login daquele lugar: no ASTER, uma sessão nova para o mesmo posto (em 1 s, nos
+            // testes); num computador comum, a do console. O IZIDESK vai para a sessão que
+            // nasceu. Espera até 5 s por ela; sem uma só candidata, volta ao posto principal.
+            let mut seguindo = None;
+            if is_share_rdp() && !sids.contains(&session_id) {
+                let novas: Vec<u32> = sids
+                    .iter()
+                    .copied()
+                    .filter(|s| !sids_com_ela.contains(s))
+                    .collect();
+                let desde = *sumiu_em.get_or_insert_with(std::time::Instant::now);
+                if novas.len() == 1 {
+                    seguindo = Some(novas[0]);
+                } else if novas.is_empty() && desde.elapsed() < std::time::Duration::from_secs(5) {
+                    // Ainda esperando a sessão nova nascer: nada muda agora.
+                    seguindo = Some(session_id);
+                }
+            }
+            let current_active_session = match seguindo {
+                Some(sessao) => sessao,
+                None => unsafe { get_current_session(share_rdp()) },
+            };
             if session_id != current_active_session {
+                if seguindo.is_some() {
+                    log::info!(
+                        "IZIDESK: a sessão {} acabou; seguindo para a {}, que nasceu no lugar dela",
+                        session_id,
+                        current_active_session
+                    );
+                    stored_usid = Some(current_active_session);
+                } else {
+                    stored_usid = None;
+                }
                 session_id = current_active_session;
                 // https://github.com/rustdesk/rustdesk/discussions/10039
                 let count = ipc::get_port_forward_session_count(1000).await.unwrap_or(0);
@@ -764,7 +803,14 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
                         continue;
                     }
                     let mut close_sent = false;
-                    if tmp != session_id && stored_usid != Some(session_id) {
+                    // IZIDESK: com alguém sendo atendido, e a sessão dele ainda existindo, o
+                    // IZIDESK não muda de sessão sozinho (no ASTER, o console chegou a pular para
+                    // outro posto por 12 s). Só a lista do Operador troca a sessão.
+                    let atendendo = tmp != session_id
+                        && stored_usid != Some(session_id)
+                        && sids.contains(&session_id)
+                        && ipc::get_controlled_session_count(1000).await.unwrap_or(0) > 0;
+                    if tmp != session_id && stored_usid != Some(session_id) && !atendendo {
                         log::info!("session changed from {} to {}", session_id, tmp);
                         session_id = tmp;
                         let count = ipc::get_port_forward_session_count(1000).await.unwrap_or(0);
@@ -1148,6 +1194,35 @@ fn get_session_username(session_id: u32) -> String {
         .to_owned()
 }
 
+extern "C" {
+    fn izidesk_winlogon_session_ids(out: *mut u32, max: u32) -> u32;
+    fn izidesk_wts_knows_session(sid: DWORD) -> BOOL;
+    fn izidesk_session_owner(sid: DWORD, buf: *mut u16, n: u32) -> u32;
+}
+
+/// IZIDESK: as sessões interativas que a lista do Windows (WTS) não mostra: os postos do ASTER.
+/// Cada uma tem o seu winlogon.exe, e o WTS não a conhece.
+fn izidesk_sessoes_escondidas() -> Vec<u32> {
+    let mut ids = [0u32; 64];
+    let n = unsafe { izidesk_winlogon_session_ids(ids.as_mut_ptr(), ids.len() as u32) } as usize;
+    ids[..n.min(ids.len())]
+        .iter()
+        .copied()
+        .filter(|sid| *sid != 0 && unsafe { izidesk_wts_knows_session(*sid) } == FALSE)
+        .collect()
+}
+
+/// IZIDESK: quem está logado numa sessão ("" na tela de login). Sobre os postos escondidos o
+/// Windows não responde: vale o dono do explorer.exe da sessão.
+fn izidesk_usuario_da_sessao(sid: u32, tipo: &str) -> String {
+    if tipo != "posto" {
+        return get_session_username(sid);
+    }
+    let mut buf = [0u16; 256];
+    let n = unsafe { izidesk_session_owner(sid, buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    String::from_utf16_lossy(&buf[..n.min(buf.len())])
+}
+
 pub fn get_available_sessions(name: bool) -> Vec<WindowsSession> {
     extern "C" {
         fn get_available_session_ids(buf: *mut wchar_t, buf_size: c_int, include_rdp: bool);
@@ -1160,52 +1235,57 @@ pub fn get_available_sessions(name: bool) -> Vec<WindowsSession> {
         let session_ids = String::from_utf16_lossy(&buf);
         session_ids.trim_matches(char::from(0)).trim().to_string()
     };
-    let mut v: Vec<WindowsSession> = vec![];
+    // (sessão, tipo para o IZIDESK, rótulo do motor)
+    let mut achadas: Vec<(u32, &'static str, String)> = vec![];
     // https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-wtsgetactiveconsolesessionid
     let physical_console_sid = unsafe { get_current_session(FALSE) };
     if physical_console_sid != u32::MAX {
-        let physical_console_name = if name {
-            let physical_console_username = get_session_username(physical_console_sid);
-            if physical_console_username.is_empty() {
-                "Console".to_owned()
-            } else {
-                format!("Console: {physical_console_username}")
-            }
-        } else {
-            "".to_owned()
-        };
-        v.push(WindowsSession {
-            sid: physical_console_sid,
-            name: physical_console_name,
-            ..Default::default()
-        });
+        achadas.push((physical_console_sid, "principal", "Console".to_owned()));
     }
     // https://learn.microsoft.com/en-us/previous-versions//cc722458(v=technet.10)?redirectedfrom=MSDN
     for type_session_id in station_session_id_array.split(",") {
         let split: Vec<_> = type_session_id.split(":").collect();
         if split.len() == 2 {
             if let Ok(sid) = split[1].parse::<u32>() {
-                if !v.iter().any(|e| (*e).sid == sid) {
-                    let name = if name {
-                        let name = get_session_username(sid);
-                        if name.is_empty() {
-                            split[0].to_string()
-                        } else {
-                            format!("{}: {}", split[0], name)
-                        }
-                    } else {
-                        "".to_owned()
-                    };
-                    v.push(WindowsSession {
-                        sid,
-                        name,
-                        ..Default::default()
-                    });
+                if !achadas.iter().any(|e| e.0 == sid) {
+                    let tipo = if split[0] == "Console" { "principal" } else { "rdp" };
+                    achadas.push((sid, tipo, split[0].to_string()));
                 }
             }
         }
     }
-    if name {
+    // IZIDESK: os postos que a lista do Windows não mostra (o ASTER cria uma sessão por posto,
+    // e o Windows responde "não existe" sobre elas).
+    for sid in izidesk_sessoes_escondidas() {
+        if !achadas.iter().any(|e| e.0 == sid) {
+            achadas.push((sid, "posto", "Posto".to_owned()));
+        }
+    }
+    // IZIDESK: o nome vai como "tipo|usuário" ("" na tela de login), que o Operador desenha.
+    let izidesk = hbb_common::config::is_incoming_only();
+    let mut v: Vec<WindowsSession> = achadas
+        .into_iter()
+        .map(|(sid, tipo, rotulo)| {
+            let name = if !name {
+                "".to_owned()
+            } else {
+                let usuario = izidesk_usuario_da_sessao(sid, tipo);
+                if izidesk {
+                    format!("{tipo}|{usuario}")
+                } else if usuario.is_empty() {
+                    rotulo
+                } else {
+                    format!("{rotulo}: {usuario}")
+                }
+            };
+            WindowsSession {
+                sid,
+                name,
+                ..Default::default()
+            }
+        })
+        .collect();
+    if name && !izidesk {
         let mut name_count: HashMap<String, usize> = HashMap::new();
         for session in &v {
             *name_count.entry(session.name.clone()).or_insert(0) += 1;

@@ -517,7 +517,9 @@ pub(crate) fn ensure_peer_executable_matches_current_by_fd(
 }
 
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-const UNAUTHORIZED_IPC_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+// IZIDESK: era 5 s. Com o ASTER, o ícone de cada posto não atendido era recusado sem parar e a
+// recusa enchia o registro do serviço (uns 17 mil registros por dia por posto).
+const UNAUTHORIZED_IPC_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(600);
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[inline]

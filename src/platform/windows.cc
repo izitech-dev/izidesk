@@ -729,6 +729,73 @@ extern "C"
             wcsncpy_s(buf, bufSize, tmpStr.c_str(), tmpStr.size());
         }
     }
+
+    // IZIDESK: sessões que a lista do Windows (WTS) não mostra, como os postos do ASTER
+    // (multiposto). Cada sessão interativa tem o seu winlogon.exe; sobre essas, o WTS responde
+    // "não existe".
+
+    // As sessões que têm winlogon.exe, sem repetir. Devolve quantas foram escritas em `out`.
+    uint32_t izidesk_winlogon_session_ids(uint32_t *out, uint32_t max)
+    {
+        uint32_t n = 0;
+        HANDLE hSnap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (hSnap == INVALID_HANDLE_VALUE)
+            return 0;
+        PROCESSENTRY32W procEntry;
+        procEntry.dwSize = sizeof procEntry;
+        if (Process32FirstW(hSnap, &procEntry))
+        {
+            do
+            {
+                DWORD sid = 0;
+                if (_wcsicmp(procEntry.szExeFile, L"winlogon.exe") == 0 &&
+                    ProcessIdToSessionId(procEntry.th32ProcessID, &sid))
+                {
+                    bool repetida = false;
+                    for (uint32_t i = 0; i < n; i++)
+                    {
+                        if (out[i] == sid)
+                        {
+                            repetida = true;
+                            break;
+                        }
+                    }
+                    if (!repetida && n < max)
+                        out[n++] = sid;
+                }
+            } while (Process32NextW(hSnap, &procEntry));
+        }
+        CloseHandle(hSnap);
+        return n;
+    }
+
+    // TRUE quando o WTS conhece a sessão (a consulta do estado dela funciona).
+    BOOL izidesk_wts_knows_session(DWORD sid)
+    {
+        LPWSTR buf = NULL;
+        DWORD bytes = 0;
+        if (WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, sid, WTSConnectState, &buf, &bytes))
+        {
+            if (buf)
+                WTSFreeMemory(buf);
+            return TRUE;
+        }
+        return FALSE;
+    }
+
+    // O usuário dono do explorer.exe da sessão, sem o domínio. 0 = ninguém (tela de login).
+    uint32_t izidesk_session_owner(DWORD sid, PWSTR buf, uint32_t n)
+    {
+        if (!buf || n == 0)
+            return 0;
+        buf[0] = L'\0';
+        DWORD pid = GetLogonPid(sid, TRUE);
+        if (pid == 0)
+            return 0;
+        if (!GetProcessUserName(pid, buf, n))
+            return 0;
+        return (uint32_t)wcslen(buf);
+    }
 } // end of extern "C"
 
 // below copied from https://github.com/TigerVNC/tigervnc/blob/master/vncviewer/win32.c

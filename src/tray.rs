@@ -268,6 +268,7 @@ async fn start_query_session_count(sender: std::sync::mpsc::Sender<Data>) {
     let mut last_count = 0;
     loop {
         if let Ok(mut c) = crate::ipc::connect(1000, "").await {
+            let conectou = std::time::Instant::now();
             let mut timer = crate::rustdesk_interval(tokio::time::interval(Duration::from_secs(1)));
             loop {
                 tokio::select! {
@@ -292,6 +293,13 @@ async fn start_query_session_count(sender: std::sync::mpsc::Sender<Data>) {
                         c.send(&Data::ControlledSessionCount(0)).await.ok();
                     }
                 }
+            }
+            // IZIDESK: recusado logo de cara = o serviço está atendendo outra sessão (outro posto
+            // do ASTER, um RDP). Pergunta de novo só daqui a 1 minuto, em vez de a cada segundo:
+            // cada recusa ia para o registro do serviço.
+            if conectou.elapsed() < Duration::from_secs(3) {
+                hbb_common::sleep(60.).await;
+                continue;
             }
         }
         hbb_common::sleep(1.).await;

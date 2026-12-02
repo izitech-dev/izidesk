@@ -195,6 +195,7 @@ const Map<String, String> _kIzideskIconeDoBotao = {
   'assets/call_wait.svg': 'chamando',
   'assets/rec.svg': 'gravar',
   'assets/close.svg': 'fechar',
+  'izidesk/usuarios': 'usuarios',
 };
 
 /// O botão da barra no IZIDESK Operador: o ícone sobre a barra e o fundo só ao passar o mouse.
@@ -959,6 +960,9 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
       toolbarItems.add(_VoiceCallMenu(id: widget.id, ffi: widget.ffi));
     }
     if (!isWeb) toolbarItems.add(_RecordMenu());
+    if (operador) {
+      toolbarItems.add(_IzTrocaDeSessaoMenu(id: widget.id, ffi: widget.ffi));
+    }
     if (operador) toolbarItems.add(_izSeparador(context, isHorizontal));
     toolbarItems.add(_CloseMenu(id: widget.id, ffi: widget.ffi));
     final toolbarBorderRadius = BorderRadius.all(Radius.circular(4.0));
@@ -3151,6 +3155,34 @@ class _RecordMenu extends StatelessWidget {
       hoverColor: recordingModel.start
           ? _ToolbarTheme.hoverRedColor
           : _ToolbarTheme.hoverBlueColor,
+    );
+  }
+}
+
+/// IZIDESK Operador: "Trocar de sessão" (amostra aprovada sessoes-v1). Só aparece quando a
+/// Estação tem mais de uma sessão aberta (os postos do ASTER, alguém por RDP); a Estação avisa na
+/// hora quando alguém entra ou sai.
+class _IzTrocaDeSessaoMenu extends StatelessWidget {
+  final String id;
+  final FFI ffi;
+  const _IzTrocaDeSessaoMenu({Key? key, required this.id, required this.ffi})
+      : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<Map<String, IzSessoes>>(
+      valueListenable: izideskSessoesDaEstacao,
+      builder: (context, sessoes, _) {
+        if ((sessoes[id]?.lista.length ?? 0) < 2) return const Offstage();
+        return _IconMenuButton(
+          assetName: 'izidesk/usuarios',
+          tooltip: 'Trocar de sessão',
+          onPressed: () =>
+              izideskAbreTrocaDeSessao(id, ffi.sessionId, ffi.dialogManager),
+          color: _ToolbarTheme.blueColor,
+          hoverColor: _ToolbarTheme.hoverBlueColor,
+        );
+      },
     );
   }
 }

@@ -438,6 +438,10 @@ pub struct Connection {
     last_supported_encoding: Option<SupportedEncoding>,
     services_subed: bool,
     delayed_read_dir: Option<(String, bool)>,
+    /// IZIDESK: a lista de sessões do Windows mandada por último ao Operador, e os segundos até
+    /// conferir de novo.
+    izidesk_sessoes_enviadas: Option<String>,
+    izidesk_espera_das_sessoes: u32,
     #[cfg(target_os = "macos")]
     retina: Retina,
     follow_remote_cursor: bool,
@@ -648,6 +652,8 @@ impl Connection {
             last_supported_encoding: None,
             services_subed: false,
             delayed_read_dir: None,
+            izidesk_sessoes_enviadas: None,
+            izidesk_espera_das_sessoes: 0,
             #[cfg(target_os = "macos")]
             retina: Retina::default(),
             tx_from_authed,
@@ -1183,6 +1189,8 @@ impl Connection {
                     conn.file_remove_log_control.on_timer().drain(..).map(|x| conn.send_to_cm(x)).count();
                     #[cfg(feature = "hwcodec")]
                     conn.update_supported_encoding();
+                    #[cfg(windows)]
+                    conn.izidesk_envia_sessoes().await;
                 }
                 _ = test_delay_timer.tick() => {
                     if last_recv_time.elapsed() >= SEC30 {
@@ -2317,6 +2325,55 @@ impl Connection {
                 *wait_session_id_confirm = true;
             }
         }
+    }
+
+    /// IZIDESK: manda ao Operador a lista de sessões do Windows (os postos do ASTER, o RDP) quando
+    /// ela muda: alguém entrou ou saiu. Só no Cliente instalado (o portátil não troca de sessão),
+    /// numa sessão de tela autenticada. Confere a cada 2 segundos.
+    #[cfg(windows)]
+    async fn izidesk_envia_sessoes(&mut self) {
+        if !self.authorized
+            || self.file_transfer.is_some()
+            || self.port_forward_socket.is_some()
+            || self.view_camera
+            || self.terminal
+            || !config::is_incoming_only()
+        {
+            return;
+        }
+        if self.izidesk_espera_das_sessoes > 0 {
+            self.izidesk_espera_das_sessoes -= 1;
+            return;
+        }
+        self.izidesk_espera_das_sessoes = 1;
+        if !crate::platform::is_installed() || !crate::platform::is_share_rdp() {
+            return;
+        }
+        let Some(atual) = crate::platform::get_current_process_session_id() else {
+            return;
+        };
+        let sessoes = crate::platform::get_available_sessions(true);
+        let assinatura = format!(
+            "{atual};{}",
+            sessoes
+                .iter()
+                .map(|s| format!("{}={}", s.sid, s.name))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        if self.izidesk_sessoes_enviadas.as_deref() == Some(assinatura.as_str()) {
+            return;
+        }
+        self.izidesk_sessoes_enviadas = Some(assinatura);
+        let mut misc = Misc::new();
+        misc.set_izidesk_sessions(WindowsSessions {
+            sessions,
+            current_sid: atual,
+            ..Default::default()
+        });
+        let mut msg = Message::new();
+        msg.set_misc(misc);
+        self.send(msg).await;
     }
 
     fn on_remote_authorized(&self) {

@@ -872,6 +872,9 @@ message Misc {
     // is rebuilt, and held again, the next time it is shown, before any connection names it
     // by id again, so the shape just selected is always there to give.
     uint64 request_cursor_data = 39;
+    // IZIDESK: as sessões do Windows da Estação (os postos do ASTER, o RDP), mandadas de novo a
+    // cada mudança: alguém entrou ou saiu. O Operador mostra "Trocar de sessão" e avisa.
+    WindowsSessions izidesk_sessions = 60;
   }
 }
 

@@ -2474,6 +2474,10 @@ impl<T: InvokeUiSession> Remote<T> {
                     Some(misc::Union::FollowCurrentDisplay(d_idx)) => {
                         self.handler.set_current_display(d_idx);
                     }
+                    // IZIDESK Operador: alguém entrou ou saiu do Windows na Estação.
+                    Some(misc::Union::IzideskSessions(sessoes)) => {
+                        self.handler.izidesk_sessoes(&sessoes);
+                    }
                     _ => {}
                 },
                 Some(message::Union::TestDelay(t)) => {
