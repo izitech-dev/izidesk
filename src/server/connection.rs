@@ -2367,7 +2367,7 @@ impl Connection {
         self.izidesk_sessoes_enviadas = Some(assinatura);
         let mut misc = Misc::new();
         misc.set_izidesk_sessions(WindowsSessions {
-            sessions,
+            sessions: sessoes,
             current_sid: atual,
             ..Default::default()
         });
