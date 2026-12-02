@@ -730,14 +730,19 @@ extern "C"
         }
     }
 
-    // IZIDESK: sessões que a lista do Windows (WTS) não mostra, como os postos do ASTER
-    // (multiposto). Cada sessão interativa tem o seu winlogon.exe; sobre essas, o WTS responde
-    // "não existe".
+    // IZIDESK: os postos do ASTER (multiposto). Cada posto é uma sessão interativa de verdade,
+    // com o seu winlogon.exe, mas o ASTER maquia o Windows dentro de cada posto: ali o WTS diz
+    // que o próprio posto é o console e que os outros "não existem". Visto de fora dos postos
+    // (o serviço, na sessão 0), o WTS mostra os postos como sessões desconectadas.
 
-    // As sessões que têm winlogon.exe, sem repetir. Devolve quantas foram escritas em `out`.
-    uint32_t izidesk_winlogon_session_ids(uint32_t *out, uint32_t max)
+    // As sessões em que roda um programa com o nome `exe` (sem caminho), sem repetir. Devolve
+    // quantas foram escritas em `out`. Com "winlogon.exe": toda sessão interativa de verdade.
+    // Com "mutesv.exe": os postos do ASTER.
+    uint32_t izidesk_sessions_with_process(const wchar_t *exe, uint32_t *out, uint32_t max)
     {
         uint32_t n = 0;
+        if (!exe || !out)
+            return 0;
         HANDLE hSnap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if (hSnap == INVALID_HANDLE_VALUE)
             return 0;
@@ -748,7 +753,7 @@ extern "C"
             do
             {
                 DWORD sid = 0;
-                if (_wcsicmp(procEntry.szExeFile, L"winlogon.exe") == 0 &&
+                if (_wcsicmp(procEntry.szExeFile, exe) == 0 &&
                     ProcessIdToSessionId(procEntry.th32ProcessID, &sid))
                 {
                     bool repetida = false;

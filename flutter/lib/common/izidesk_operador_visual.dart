@@ -346,6 +346,8 @@ bool izideskEntraDeNovo(String motor, SessionID sessionId,
     ..removeWhere((t) => agora.difference(t) > const Duration(minutes: 2));
   if (tentativas.length >= 2) return false;
   tentativas.add(agora);
+  izideskDiario('${_izNomeDaEstacao(motor)}: a Estação recusou a senha; buscando a atual na '
+      'Plataforma (vez ${tentativas.length} de 2)');
   final pausa = Duration(seconds: tentativas.length == 1 ? 2 : 6);
   Future.delayed(pausa, () async {
     var senha = '';
@@ -355,6 +357,7 @@ bool izideskEntraDeNovo(String motor, SessionID sessionId,
       if (r is Map && r['ok'] == true) senha = (r['password'] ?? '').toString();
     } catch (_) {}
     if (senha.isEmpty) {
+      izideskDiario('${_izNomeDaEstacao(motor)}: a Plataforma não devolveu a senha');
       aoDesistir();
       return;
     }
@@ -446,12 +449,36 @@ final Map<String, String> _izideskTrocandoPara = {};
 /// Quem saiu do Windows na sessão atendida, por motor: (usuário, tipo da sessão).
 final Map<String, (String, String)> _izideskSaiu = {};
 
-/// O cartão que está na tela enquanto o IZIDESK volta à Estação, por motor: (título, texto).
-final Map<String, (String, String)> izideskCartaoDaVolta = {};
+/// O cartão que está na tela enquanto o IZIDESK volta à Estação. É uma camada do próprio
+/// Operador por cima da sessão ([IzideskCamadaDaVolta]), não um diálogo do motor: o motor fecha
+/// todos os diálogos quando a conexão chega, e o cartão sumia sem o IZIDESK saber.
+class IzVolta {
+  final String titulo;
+  final String texto;
 
-const String kIzideskTagDaVolta = 'izidesk-volta';
+  /// Muda a cada vez que o cartão é mostrado de novo (uma troca nova, uma tentativa nova).
+  final int geracao;
+
+  /// Desde quando a Estação está fora (para o diário dizer quanto tempo a volta levou).
+  final DateTime desde;
+  const IzVolta(this.titulo, this.texto, this.geracao, this.desde);
+}
+
+/// O cartão da volta de cada Estação aberta, por motor.
+final ValueNotifier<Map<String, IzVolta>> izideskVoltas = ValueNotifier<Map<String, IzVolta>>({});
+int _izideskGeracaoDaVolta = 0;
+
+/// Quantas vezes seguidas o Operador pediu de novo a sessão escolhida e a Estação não ficou nela.
+final Map<String, int> _izideskPedidosSeguidos = {};
+const int _kIzideskPedidosAteDesistir = 3;
+
 const String _kIzideskTagDaEscolha = 'izidesk-escolha-de-sessao';
 const String _kIzideskTagDoAvisoFinal = 'izidesk-aviso-final';
+
+/// Uma linha no diário do Operador (a pasta "diario" junto dos registros do Operador).
+void izideskDiario(String texto) {
+  bind.mainGetCommon(key: 'izidesk-diario:operador|$texto').ignore();
+}
 
 /// A aba de uma Estação foi fechada: esquece o que se sabia das sessões dela.
 void izideskEsqueceSessao(String motor) {
@@ -460,7 +487,8 @@ void izideskEsqueceSessao(String motor) {
   _izideskSessaoEscolhida.remove(motor);
   _izideskTrocandoPara.remove(motor);
   _izideskSaiu.remove(motor);
-  izideskCartaoDaVolta.remove(motor);
+  _izideskPedidosSeguidos.remove(motor);
+  _izideskTiraVolta(motor);
   if (izideskAvisoDaSessao.value?.motor == motor) izideskAvisoDaSessao.value = null;
 }
 
@@ -519,6 +547,18 @@ void izideskAoReceberSessoes(String motor, String json) {
   final mapa = Map<String, IzSessoes>.from(izideskSessoesDaEstacao.value);
   mapa[motor] = novas;
   izideskSessoesDaEstacao.value = mapa;
+
+  // O diário: onde a Estação está e se é a sessão escolhida.
+  final escolhida = _izideskSessaoEscolhida[motor];
+  if (antes == null || antes.atual != novas.atual || _izResumo(antes) != _izResumo(novas)) {
+    final daqui = novas.daqui;
+    izideskDiario('${_izNomeDaEstacao(motor)}: a Estação está na sessão ${novas.atual} '
+        '(${daqui?.rotulo ?? '?'})'
+        '${escolhida == null ? '' : escolhida == novas.atual ? ', a escolhida' : '; a escolhida é a $escolhida'}'
+        '; sessões: ${_izResumo(novas)}');
+  }
+  // A Estação está na sessão escolhida: os pedidos de troca seguidos voltam a zero.
+  if (escolhida == null || escolhida == novas.atual) _izideskPedidosSeguidos.remove(motor);
   if (antes == null) return;
   final daquiAntes = antes.daqui;
   final daquiAgora = novas.daqui;
@@ -588,10 +628,22 @@ void izideskAoPedirEscolha(String motor, SessionID sessionId,
     final daqui = sessoes.daqui;
     if (sessoes.tem(escolhida) && escolhida != sessoes.atual) {
       final alvo = sessoes.lista.firstWhere((s) => s.sid == escolhida);
-      _izideskEntraNa(motor, sessionId, dialogManager, alvo, sessoes.atual);
+      // A Estação voltou numa sessão que não é a escolhida: pede de novo, mas não para sempre.
+      final pedidos = (_izideskPedidosSeguidos[motor] ?? 0) + 1;
+      if (pedidos > _kIzideskPedidosAteDesistir) {
+        _izideskPedidosSeguidos.remove(motor);
+        _izideskDesiste(motor, sessionId, dialogManager, sessoes, alvo);
+        return;
+      }
+      _izideskPedidosSeguidos[motor] = pedidos;
+      izideskDiario('${_izNomeDaEstacao(motor)}: a Estação voltou na sessão ${sessoes.atual}; '
+          'pedindo de novo a ${alvo.sid} (${alvo.rotulo}), pedido $pedidos de $_kIzideskPedidosAteDesistir');
+      _izideskEntraNa(motor, sessionId, alvo, sessoes.atual);
       return;
     }
     if (!sessoes.tem(escolhida) && daqui != null && daqui.naTelaDeLogin) {
+      izideskDiario('${_izNomeDaEstacao(motor)}: a sessão escolhida ($escolhida) acabou; '
+          'fica na tela de login que nasceu no lugar (sessão ${daqui.sid})');
       _izideskSessaoEscolhida[motor] = daqui.sid;
       bind.sessionSendSelectedSessionId(sessionId: sessionId, sid: '${daqui.sid}');
       return;
@@ -599,6 +651,47 @@ void izideskAoPedirEscolha(String motor, SessionID sessionId,
   }
   _izideskMostraEscolha(motor, sessionId, dialogManager, sessoes, naEntrada: true);
 }
+
+/// A Estação não ficou na sessão escolhida depois de [_kIzideskPedidosAteDesistir] pedidos
+/// seguidos: para de pedir e pergunta. Sem isso, Operador e Estação ficavam num laço.
+Future<void> _izideskDesiste(String motor, SessionID sessionId,
+    OverlayDialogManager dialogManager, IzSessoes sessoes, IzSessao alvo) async {
+  _izideskTiraVolta(motor);
+  _izideskTrocandoPara.remove(motor);
+  izideskDiario('${_izNomeDaEstacao(motor)}: a Estação não ficou na sessão ${alvo.sid} '
+      '(${alvo.rotulo}) depois de $_kIzideskPedidosAteDesistir pedidos; o IZIDESK parou de pedir');
+  izideskTrazAbaParaFrente?.call(motor);
+  dialogManager.dismissAll();
+  final quem = alvo.naTelaDeLogin ? 'na tela de login' : 'na sessão de ${alvo.usuario}';
+  final resposta = await dialogManager.show<bool>((setState, close, context) {
+    return IzDialogo(
+      aoConfirmar: () => close(true),
+      aoCancelar: () => close(false),
+      corpo: _IzAvisoFinal(
+        icone: 'usuarios',
+        titulo: 'Não consegui entrar $quem',
+        texto: 'O IZIDESK pediu essa sessão $_kIzideskPedidosAteDesistir vezes e a '
+            '${_izNomeDaEstacao(motor)} não ficou nela. Tente de novo ou escolha outra sessão.',
+        textoDoFechar: 'Escolher outra',
+        aoFechar: () => close(false),
+        aoTentar: () => close(true),
+      ),
+    );
+  }, tag: _kIzideskTagDoAvisoFinal);
+  if (resposta == true) {
+    izideskDiario('${_izNomeDaEstacao(motor)}: o técnico pediu para tentar de novo');
+    _izideskEntraNa(motor, sessionId, alvo, sessoes.atual);
+  } else if (resposta == false) {
+    final atuais = izideskSessoesDaEstacao.value[motor] ?? sessoes;
+    _izideskMostraEscolha(motor, sessionId, dialogManager, atuais, naEntrada: true);
+  }
+}
+
+/// As sessões numa linha curta, para o diário: "9 maria.silva (principal), 10 tela de login
+/// (posto)".
+String _izResumo(IzSessoes sessoes) => sessoes.lista
+    .map((s) => '${s.sid} ${s.naTelaDeLogin ? 'tela de login' : s.usuario} (${s.tipo})')
+    .join(', ');
 
 /// O botão "Trocar de sessão" da barra: a mesma lista, com "Você está aqui" na sessão atual.
 void izideskAbreTrocaDeSessao(
@@ -613,12 +706,17 @@ void _izideskMostraEscolha(String motor, SessionID sessionId,
     {required bool naEntrada}) {
   // A escolha toma o lugar do que estiver na tela (o cartão da volta, "Conectado, esperando a
   // imagem"): sem escolher, a Estação não manda imagem.
-  izideskCartaoDaVolta.remove(motor);
+  _izideskTiraVolta(motor);
+  izideskDiario('${_izNomeDaEstacao(motor)}: mostrou a escolha de sessão '
+      '(${naEntrada ? 'na entrada' : 'pelo botão Trocar de sessão'}); sessões: ${_izResumo(sessoes)}');
   dialogManager.dismissAll();
   dialogManager.show((setState, close, context) {
     void sai() {
       close();
-      if (naEntrada) closeConnection(sessionId: sessionId);
+      if (naEntrada) {
+        izideskDiario('${_izNomeDaEstacao(motor)}: o técnico fechou a conexão na escolha de sessão');
+        closeConnection(sessionId: sessionId);
+      }
     }
 
     return IzDialogo(
@@ -629,7 +727,9 @@ void _izideskMostraEscolha(String motor, SessionID sessionId,
         aoSair: sai,
         aoEscolher: (sessao) {
           close();
-          _izideskEntraNa(motor, sessionId, dialogManager, sessao, sessoes.atual);
+          // Uma escolha do técnico recomeça a contagem dos pedidos seguidos.
+          _izideskPedidosSeguidos.remove(motor);
+          _izideskEntraNa(motor, sessionId, sessao, sessoes.atual);
         },
       ),
     );
@@ -638,13 +738,16 @@ void _izideskMostraEscolha(String motor, SessionID sessionId,
 
 /// Entra na sessão escolhida. Se é a mesma em que o IZIDESK está, a imagem vem na hora; se é
 /// outra, o IZIDESK muda de sessão na Estação, a conexão cai e volta: "Entrando na sessão de …".
-void _izideskEntraNa(String motor, SessionID sessionId, OverlayDialogManager dialogManager,
-    IzSessao sessao, int atual) {
+void _izideskEntraNa(String motor, SessionID sessionId, IzSessao sessao, int atual) {
   _izideskSessaoEscolhida[motor] = sessao.sid;
   if (sessao.sid != atual) {
+    izideskDiario('${_izNomeDaEstacao(motor)}: pediu a troca da sessão $atual para a '
+        '${sessao.sid} (${sessao.rotulo})');
     _izideskTrocandoPara[motor] = sessao.rotulo;
-    izideskCartaoDaVolta.remove(motor);
-    izideskMostraVolta(dialogManager, motor);
+    _izideskTiraVolta(motor);
+    izideskMostraVolta(motor);
+  } else {
+    izideskDiario('${_izNomeDaEstacao(motor)}: ficou na sessão ${sessao.sid} (${sessao.rotulo})');
   }
   bind.sessionSendSelectedSessionId(sessionId: sessionId, sid: '${sessao.sid}');
 }
@@ -676,24 +779,75 @@ void _izideskEntraNa(String motor, SessionID sessionId, OverlayDialogManager dia
   );
 }
 
-/// Mostra (ou mostra de novo, a cada tentativa) o cartão da volta.
-void izideskMostraVolta(OverlayDialogManager dialogManager, String motor) {
-  final (titulo, texto) = izideskCartaoDaVolta[motor] ?? _izideskTextoDaVolta(motor);
-  izideskCartaoDaVolta[motor] = (titulo, texto);
-  dialogManager.dismissAll();
-  dialogManager.show(
-    (setState, close, context) =>
-        IzDialogo(corpo: _IzCartaoDaVolta(titulo: titulo, texto: texto)),
-    tag: kIzideskTagDaVolta,
-  );
+/// Mostra (ou mostra de novo, a cada tentativa) o cartão da volta. O texto de um cartão que já
+/// está na tela não muda; cada vez que ele é mostrado de novo ganha uma geração nova.
+void izideskMostraVolta(String motor) {
+  final atual = izideskVoltas.value[motor];
+  final (titulo, texto) =
+      atual != null ? (atual.titulo, atual.texto) : _izideskTextoDaVolta(motor);
+  final mapa = Map<String, IzVolta>.from(izideskVoltas.value);
+  mapa[motor] = IzVolta(titulo, texto, ++_izideskGeracaoDaVolta, atual?.desde ?? DateTime.now());
+  izideskVoltas.value = mapa;
 }
 
-/// A conexão voltou: o cartão sai.
-void izideskAcabouAVolta(OverlayDialogManager dialogManager, String motor) {
+/// O cartão da volta está na tela desta Estação.
+bool izideskTemVolta(String motor) => izideskVoltas.value.containsKey(motor);
+
+/// A geração do cartão da volta desta Estação (null sem cartão).
+int? izideskGeracaoDaVolta(String motor) => izideskVoltas.value[motor]?.geracao;
+
+void _izideskTiraVolta(String motor) {
+  if (!izideskVoltas.value.containsKey(motor)) return;
+  final mapa = Map<String, IzVolta>.from(izideskVoltas.value)..remove(motor);
+  izideskVoltas.value = mapa;
+}
+
+/// A conexão voltou: o cartão sai. [como] vai para o diário.
+void izideskAcabouAVolta(String motor, {String como = 'a imagem chegou'}) {
+  final volta = izideskVoltas.value[motor];
   _izideskTrocandoPara.remove(motor);
   _izideskSaiu.remove(motor);
-  if (izideskCartaoDaVolta.remove(motor) != null) {
-    dialogManager.dismissByTag(kIzideskTagDaVolta);
+  if (volta == null) return;
+  _izideskTiraVolta(motor);
+  final segundos = DateTime.now().difference(volta.desde).inMilliseconds / 1000;
+  izideskDiario('${_izNomeDaEstacao(motor)}: voltou em ${segundos.toStringAsFixed(1)} s '
+      '("${volta.titulo}"); $como');
+}
+
+/// A conexão chegou à Estação. Normalmente o cartão sai com a primeira imagem; se esse aviso não
+/// vier (o motor só o repete numa ordem certa de mensagens), o cartão sai em 2 s, desde que a
+/// Estação esteja na sessão escolhida e nenhuma volta nova tenha começado.
+void izideskConectou(String motor) {
+  final geracao = izideskGeracaoDaVolta(motor);
+  if (geracao == null) return;
+  Timer(const Duration(seconds: 2), () {
+    if (izideskGeracaoDaVolta(motor) != geracao) return;
+    final escolhida = _izideskSessaoEscolhida[motor];
+    final atual = izideskSessoesDaEstacao.value[motor]?.atual;
+    if (escolhida != null && atual != null && escolhida != atual) return;
+    izideskAcabouAVolta(motor, como: 'a Estação confirmou a sessão (sem o aviso da imagem)');
+  });
+}
+
+/// O cartão da volta por cima da sessão desta Estação, quando há um. Bloqueia o mouse sobre a
+/// sessão enquanto está na tela. Vai num Stack, dentro de um Positioned.fill.
+class IzideskCamadaDaVolta extends StatelessWidget {
+  final String motor;
+  const IzideskCamadaDaVolta({Key? key, required this.motor}) : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    if (!izideskOperador) return const SizedBox.shrink();
+    return ValueListenableBuilder<Map<String, IzVolta>>(
+      valueListenable: izideskVoltas,
+      builder: (context, voltas, _) {
+        final volta = voltas[motor];
+        if (volta == null) return const SizedBox.shrink();
+        return AbsorbPointer(
+          child: _IzCartaoDaVolta(titulo: volta.titulo, texto: volta.texto),
+        );
+      },
+    );
   }
 }
 
@@ -706,10 +860,13 @@ Future<void> izideskAvisoFinal(
   required VoidCallback aoFechar,
   required VoidCallback aoTentar,
 }) async {
-  izideskCartaoDaVolta.remove(motor);
+  _izideskTiraVolta(motor);
   _izideskTrocandoPara.remove(motor);
   _izideskSaiu.remove(motor);
   final nome = _izNomeDaEstacao(motor);
+  izideskDiario(daSenha
+      ? '$nome: aviso "A senha não foi aceita" (a Plataforma não tinha uma senha que a Estação aceitasse)'
+      : '$nome: aviso "A Estação não voltou" (1 minuto tentando)');
   izideskTrazAbaParaFrente?.call(motor);
   dialogManager.dismissAll();
   final resposta = await dialogManager.show<bool>((setState, close, context) {
@@ -1054,6 +1211,9 @@ class _IzAvisoFinal extends StatelessWidget {
   final String icone;
   final String titulo;
   final String texto;
+
+  /// O botão da esquerda: "Fechar" ou, na sessão que não deu, "Escolher outra".
+  final String textoDoFechar;
   final VoidCallback aoFechar;
   final VoidCallback aoTentar;
   const _IzAvisoFinal({
@@ -1061,6 +1221,7 @@ class _IzAvisoFinal extends StatelessWidget {
     required this.icone,
     required this.titulo,
     required this.texto,
+    this.textoDoFechar = 'Fechar',
     required this.aoFechar,
     required this.aoTentar,
   }) : super(key: key);
@@ -1105,7 +1266,7 @@ class _IzAvisoFinal extends StatelessWidget {
           Row(
             mainAxisAlignment: MainAxisAlignment.end,
             children: [
-              _izBotao(c, 'Fechar', aoTocar: aoFechar),
+              _izBotao(c, textoDoFechar, aoTocar: aoFechar),
               const SizedBox(width: 8),
               _izBotao(c, 'Tentar de novo',
                   aoTocar: aoTentar, principal: true, icone: 'recarregar'),

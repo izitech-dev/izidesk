@@ -118,10 +118,18 @@ pub async fn conectar(id_da_estacao: &str) -> String {
         if dados["ok"].as_bool() == Some(true) {
             if let Some(motor) = dados["engineId"].as_str().filter(|m| !m.is_empty()) {
                 let nome = dados["name"].as_str().unwrap_or("").trim().to_owned();
+                crate::izidesk_diario::operador(&format!(
+                    "{motor}: a Plataforma liberou o acesso à Estação {id} ({nome})"
+                ));
                 if let Ok(mut mapa) = ESTACOES.lock() {
                     mapa.insert(motor.to_owned(), (id.clone(), nome));
                 }
             }
+        } else {
+            crate::izidesk_diario::operador(&format!(
+                "Estação {id}: a Plataforma não liberou o acesso: {}",
+                dados["erro"].as_str().unwrap_or("sem resposta")
+            ));
         }
     }
     resposta

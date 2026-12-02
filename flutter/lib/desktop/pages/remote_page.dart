@@ -19,6 +19,7 @@ import '../../models/input_model.dart';
 import '../../models/platform_model.dart';
 import '../../models/shortcut_model.dart';
 import '../../common/shared_state.dart';
+import '../../common/izidesk_operador_visual.dart' show IzideskCamadaDaVolta;
 import '../../utils/image.dart';
 import '../widgets/remote_toolbar.dart';
 import '../widgets/kb_layout_type_chooser.dart';
@@ -828,9 +829,7 @@ class _RemotePageState extends State<RemotePage>
       );
     }
 
-    return Scaffold(
-      backgroundColor: Theme.of(context).colorScheme.background,
-      body: Obx(() {
+    final corpo = Obx(() {
         final imageReady = _ffi.ffiModel.pi.isSet.isTrue &&
             _ffi.ffiModel.waitForFirstImage.isFalse;
         if (imageReady) {
@@ -855,7 +854,16 @@ class _RemotePageState extends State<RemotePage>
           // The toolbar's block state won't work properly when reconnecting, but that's okay.
           return bodyWidget();
         }
-      }),
+      });
+
+    return Scaffold(
+      backgroundColor: Theme.of(context).colorScheme.background,
+      // IZIDESK Operador: o cartão da volta ("Entrando na sessão de …", "Reconectando") é uma
+      // camada própria por cima da sessão; os diálogos do motor não o escondem.
+      body: Stack(children: [
+        Positioned.fill(child: corpo),
+        Positioned.fill(child: IzideskCamadaDaVolta(motor: widget.id)),
+      ]),
     );
   }
 

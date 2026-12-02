@@ -106,6 +106,8 @@ Future<void> main(List<String> args) async {
   } else if (args.isNotEmpty && args.first == '--cm') {
     debugPrint("--cm started");
     desktopType = DesktopType.cm;
+    // IZIDESK Cliente: o cartão com um atendimento fictício, para medir a janela.
+    izideskVitrine = args.contains('--izidesk-vitrine');
     await windowManager.ensureInitialized();
     runConnectionManagerScreen();
   } else if (args.contains('--install')) {
@@ -354,6 +356,12 @@ showCmWindow({bool isStartup = false}) async {
 }
 
 hideCmWindow({bool isStartup = false}) async {
+  // IZIDESK Cliente: o cartão só se esconde. A opacidade liga o modo "em camadas" da janela, que
+  // estraga a transparência, e o cartão não a volta para 1 ao reaparecer.
+  if (izideskCliente) {
+    await windowManager.hide();
+    return;
+  }
   if (isStartup) {
     WindowOptions windowOptions = getHiddenTitleBarWindowOptions(
         size: kConnectionManagerWindowSizeClosedChat);

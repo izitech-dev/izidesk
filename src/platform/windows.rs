@@ -693,29 +693,43 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
 
     let mut session_id = unsafe { get_current_session(share_rdp()) };
     log::info!("session id {}", session_id);
+    crate::izidesk_diario::servico(&format!(
+        "iniciado; {}; vai atender a sessão {}; sessões: {}",
+        izidesk_console_para_o_diario(),
+        session_id,
+        izidesk_sessoes_para_o_diario()
+    ));
     let mut h_process = launch_server(session_id, true).await.unwrap_or(NULL);
     let mut incoming = ipc::new_listener(crate::POSTFIX_SERVICE).await?;
     let mut stored_usid = None;
     // IZIDESK: as sessões da última vez em que a sessão atendida existia, e desde quando ela sumiu.
     let mut sids_com_ela: Vec<u32> = vec![];
     let mut sumiu_em: Option<std::time::Instant> = None;
+    // IZIDESK: o último console diferente que o diário já registrou (o caminho do tempo esgotado
+    // roda várias vezes por segundo).
+    let mut console_avisado: Option<u32> = None;
     loop {
         let sids: Vec<_> = get_available_sessions(false)
             .iter()
             .map(|e| e.sid)
             .collect();
-        if sids.contains(&session_id) {
-            sids_com_ela = sids.clone();
+        // IZIDESK: a sessão atendida existe enquanto tiver o winlogon. A lista acima não basta:
+        // vista do serviço, um posto do ASTER aparece como sessão desconectada e fica de fora
+        // (era o que fazia o IZIDESK voltar sozinho ao posto principal 5 s depois da troca).
+        let reais = izidesk_sessoes_reais();
+        let existe = sids.contains(&session_id) || reais.contains(&session_id);
+        if existe {
+            sids_com_ela = reais.clone();
             sumiu_em = None;
         }
-        if !sids.contains(&session_id) || !is_share_rdp() {
-            // IZIDESK: a sessão atendida sumiu (um logoff). Logo em seguida o Windows cria a tela
+        if !existe || !is_share_rdp() {
+            // IZIDESK: a sessão atendida acabou (um logoff). Logo em seguida o Windows cria a tela
             // de login daquele lugar: no ASTER, uma sessão nova para o mesmo posto (em 1 s, nos
             // testes); num computador comum, a do console. O IZIDESK vai para a sessão que
             // nasceu. Espera até 5 s por ela; sem uma só candidata, volta ao posto principal.
             let mut seguindo = None;
-            if is_share_rdp() && !sids.contains(&session_id) {
-                let novas: Vec<u32> = sids
+            if is_share_rdp() && !existe {
+                let novas: Vec<u32> = reais
                     .iter()
                     .copied()
                     .filter(|s| !sids_com_ela.contains(s))
@@ -739,8 +753,21 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
                         session_id,
                         current_active_session
                     );
+                    crate::izidesk_diario::servico(&format!(
+                        "a sessão {} acabou; seguindo para a {}, que nasceu no lugar dela",
+                        session_id, current_active_session
+                    ));
                     stored_usid = Some(current_active_session);
                 } else {
+                    crate::izidesk_diario::servico(&format!(
+                        "{}; indo para a sessão {} (console)",
+                        if !is_share_rdp() {
+                            format!("a sessão {} não é a do console e o acesso a outras sessões está desligado", session_id)
+                        } else {
+                            format!("a sessão {} acabou e nenhuma nasceu no lugar dela em 5 s", session_id)
+                        },
+                        current_active_session
+                    ));
                     stored_usid = None;
                 }
                 session_id = current_active_session;
@@ -776,14 +803,36 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
                             }
                             ipc::Data::UserSid(usid) => {
                                 if let Some(usid) = usid {
-                                    if session_id != usid {
+                                    if session_id != usid
+                                        && !izidesk_sessoes_reais().contains(&usid)
+                                    {
+                                        // IZIDESK: a sessão pedida já acabou (sem winlogon, o
+                                        // IZIDESK não abre nela). Antes, o serviço tentava várias
+                                        // vezes por segundo ("No process winlogon.exe").
+                                        log::warn!(
+                                            "IZIDESK: troca da sessão {} para a {} recusada: a {} não existe mais",
+                                            session_id,
+                                            usid,
+                                            usid
+                                        );
+                                        crate::izidesk_diario::servico(&format!(
+                                            "troca pedida da sessão {} para a {}: recusada, a {} não existe mais",
+                                            session_id, usid, usid
+                                        ));
+                                    } else if session_id != usid {
                                         log::info!(
                                             "session changed from {} to {}",
                                             session_id,
                                             usid
                                         );
+                                        crate::izidesk_diario::servico(&format!(
+                                            "troca pedida da sessão {} para a {}: aceita",
+                                            session_id, usid
+                                        ));
                                         session_id = usid;
                                         stored_usid = Some(session_id);
+                                        sids_com_ela = izidesk_sessoes_reais();
+                                        sumiu_em = None;
                                         h_process =
                                             launch_server(session_id, true).await.unwrap_or(NULL);
                                     }
@@ -808,10 +857,22 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
                     // outro posto por 12 s). Só a lista do Operador troca a sessão.
                     let atendendo = tmp != session_id
                         && stored_usid != Some(session_id)
-                        && sids.contains(&session_id)
+                        && (sids.contains(&session_id) || reais.contains(&session_id))
                         && ipc::get_controlled_session_count(1000).await.unwrap_or(0) > 0;
+                    if atendendo && console_avisado != Some(tmp) {
+                        console_avisado = Some(tmp);
+                        crate::izidesk_diario::servico(&format!(
+                            "o console foi para a sessão {}; o IZIDESK fica na {} (há atendimento)",
+                            tmp, session_id
+                        ));
+                    }
                     if tmp != session_id && stored_usid != Some(session_id) && !atendendo {
                         log::info!("session changed from {} to {}", session_id, tmp);
+                        crate::izidesk_diario::servico(&format!(
+                            "o console foi da sessão {} para a {}; o IZIDESK foi junto",
+                            session_id, tmp
+                        ));
+                        console_avisado = None;
                         session_id = tmp;
                         let count = ipc::get_port_forward_session_count(1000).await.unwrap_or(0);
                         if count == 0 {
@@ -827,6 +888,16 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
                     {
                         match launch_server(session_id, !close_sent).await {
                             Ok(ptr) => {
+                                if ptr.is_null() {
+                                    crate::izidesk_diario::conta(
+                                        "serviço",
+                                        "abrir",
+                                        &format!(
+                                            "não conseguiu abrir o IZIDESK na sessão {}",
+                                            session_id
+                                        ),
+                                    );
+                                }
                                 h_process = ptr;
                             }
                             Err(err) => {
@@ -1195,32 +1266,85 @@ fn get_session_username(session_id: u32) -> String {
 }
 
 extern "C" {
-    fn izidesk_winlogon_session_ids(out: *mut u32, max: u32) -> u32;
+    fn izidesk_sessions_with_process(exe: *const u16, out: *mut u32, max: u32) -> u32;
     fn izidesk_wts_knows_session(sid: DWORD) -> BOOL;
     fn izidesk_session_owner(sid: DWORD, buf: *mut u16, n: u32) -> u32;
 }
 
-/// IZIDESK: as sessões interativas que a lista do Windows (WTS) não mostra: os postos do ASTER.
-/// Cada uma tem o seu winlogon.exe, e o WTS não a conhece.
-fn izidesk_sessoes_escondidas() -> Vec<u32> {
+/// IZIDESK: as sessões (fora a 0) em que roda o programa [exe].
+fn izidesk_sessoes_com(exe: &str) -> Vec<u32> {
+    let nome: Vec<u16> = exe.encode_utf16().chain(Some(0)).collect();
     let mut ids = [0u32; 64];
-    let n = unsafe { izidesk_winlogon_session_ids(ids.as_mut_ptr(), ids.len() as u32) } as usize;
+    let n = unsafe { izidesk_sessions_with_process(nome.as_ptr(), ids.as_mut_ptr(), ids.len() as u32) }
+        as usize;
     ids[..n.min(ids.len())]
         .iter()
         .copied()
-        .filter(|sid| *sid != 0 && unsafe { izidesk_wts_knows_session(*sid) } == FALSE)
+        .filter(|sid| *sid != 0)
         .collect()
 }
 
-/// IZIDESK: quem está logado numa sessão ("" na tela de login). Sobre os postos escondidos o
-/// Windows não responde: vale o dono do explorer.exe da sessão.
-fn izidesk_usuario_da_sessao(sid: u32, tipo: &str) -> String {
-    if tipo != "posto" {
-        return get_session_username(sid);
+/// IZIDESK: as sessões interativas de verdade: as que têm winlogon.exe. É o que vale para saber
+/// se uma sessão ainda existe; a lista do Windows (WTS) mostra os postos do ASTER como
+/// desconectados (vista do serviço) ou não os mostra (vista de dentro de um posto).
+pub fn izidesk_sessoes_reais() -> Vec<u32> {
+    izidesk_sessoes_com("winlogon.exe")
+}
+
+/// IZIDESK: o console de verdade (o posto principal). Dentro de um posto do ASTER, o Windows
+/// maquiado responde que o console é o próprio posto. A memória compartilhada do Windows
+/// (KUSER_SHARED_DATA.ActiveConsoleId, no endereço fixo 0x7FFE02D8 de todo processo) é de onde
+/// o próprio Windows tira essa resposta e não passa pela maquiagem. Só vale se for uma sessão
+/// de verdade; senão, fica a resposta do Windows.
+pub fn izidesk_console_real() -> u32 {
+    let do_windows = unsafe { get_current_session(FALSE) };
+    let da_memoria = unsafe { std::ptr::read_volatile(0x7FFE_02D8usize as *const u32) };
+    if da_memoria != do_windows
+        && da_memoria != 0
+        && da_memoria != u32::MAX
+        && izidesk_sessoes_reais().contains(&da_memoria)
+    {
+        da_memoria
+    } else {
+        do_windows
+    }
+}
+
+/// IZIDESK: o console que o Windows responde e o da memória, para o diário.
+pub fn izidesk_console_para_o_diario() -> String {
+    let do_windows = unsafe { get_current_session(FALSE) };
+    let da_memoria = unsafe { std::ptr::read_volatile(0x7FFE_02D8usize as *const u32) };
+    if do_windows == da_memoria {
+        format!("console {do_windows}")
+    } else {
+        format!("console {da_memoria} (o Windows desta sessão diz {do_windows})")
+    }
+}
+
+/// IZIDESK: quem está logado numa sessão ("" na tela de login). Sobre os postos do ASTER o
+/// Windows pode não responder: vale o dono do explorer.exe da sessão.
+fn izidesk_usuario_da_sessao(sid: u32) -> String {
+    let do_windows = get_session_username(sid);
+    if !do_windows.is_empty() {
+        return do_windows;
     }
     let mut buf = [0u16; 256];
     let n = unsafe { izidesk_session_owner(sid, buf.as_mut_ptr(), buf.len() as u32) } as usize;
     String::from_utf16_lossy(&buf[..n.min(buf.len())])
+}
+
+/// IZIDESK: as sessões numa linha curta, para o diário: "9 maria.silva (principal), 10 tela de
+/// login (posto)".
+pub fn izidesk_sessoes_para_o_diario() -> String {
+    get_available_sessions(true)
+        .iter()
+        .map(|s| {
+            let (tipo, usuario) = s.name.split_once('|').unwrap_or(("?", s.name.as_str()));
+            let quem = if usuario.is_empty() { "tela de login" } else { usuario };
+            format!("{} {} ({})", s.sid, quem, tipo)
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 pub fn get_available_sessions(name: bool) -> Vec<WindowsSession> {
@@ -1238,7 +1362,8 @@ pub fn get_available_sessions(name: bool) -> Vec<WindowsSession> {
     // (sessão, tipo para o IZIDESK, rótulo do motor)
     let mut achadas: Vec<(u32, &'static str, String)> = vec![];
     // https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-wtsgetactiveconsolesessionid
-    let physical_console_sid = unsafe { get_current_session(FALSE) };
+    // IZIDESK: o console de verdade, também de dentro de um posto do ASTER.
+    let physical_console_sid = izidesk_console_real();
     if physical_console_sid != u32::MAX {
         achadas.push((physical_console_sid, "principal", "Console".to_owned()));
     }
@@ -1248,16 +1373,26 @@ pub fn get_available_sessions(name: bool) -> Vec<WindowsSession> {
         if split.len() == 2 {
             if let Ok(sid) = split[1].parse::<u32>() {
                 if !achadas.iter().any(|e| e.0 == sid) {
-                    let tipo = if split[0] == "Console" { "principal" } else { "rdp" };
+                    // IZIDESK: um "Console" que não é o console de verdade é o próprio posto do
+                    // ASTER, visto de dentro dele.
+                    let tipo = if split[0] == "Console" { "posto" } else { "rdp" };
                     achadas.push((sid, tipo, split[0].to_string()));
                 }
             }
         }
     }
-    // IZIDESK: os postos que a lista do Windows não mostra (o ASTER cria uma sessão por posto,
-    // e o Windows responde "não existe" sobre elas).
-    for sid in izidesk_sessoes_escondidas() {
-        if !achadas.iter().any(|e| e.0 == sid) {
+    // IZIDESK: os postos do ASTER que a lista acima não trouxe. Vistos de dentro de um posto, o
+    // Windows diz que eles não existem; vistos do serviço, que estão desconectados. Uma sessão de
+    // verdade (com winlogon) entra como posto quando o Windows não a conhece ou quando o ASTER
+    // roda nela (mutesv.exe). Uma sessão comum desconectada (troca rápida de usuário, RDP que
+    // caiu) continua de fora, como no motor: não há tela para mostrar.
+    let do_aster = izidesk_sessoes_com("mutesv.exe");
+    for sid in izidesk_sessoes_reais() {
+        if achadas.iter().any(|e| e.0 == sid) {
+            continue;
+        }
+        let escondida = unsafe { izidesk_wts_knows_session(sid) } == FALSE;
+        if escondida || do_aster.contains(&sid) {
             achadas.push((sid, "posto", "Posto".to_owned()));
         }
     }
@@ -1269,7 +1404,7 @@ pub fn get_available_sessions(name: bool) -> Vec<WindowsSession> {
             let name = if !name {
                 "".to_owned()
             } else {
-                let usuario = izidesk_usuario_da_sessao(sid, tipo);
+                let usuario = izidesk_usuario_da_sessao(sid);
                 if izidesk {
                     format!("{tipo}|{usuario}")
                 } else if usuario.is_empty() {

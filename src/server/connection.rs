@@ -1914,6 +1914,22 @@ impl Connection {
         }
         self.lr.trusted_device_v2_token.clear();
         self.authorized = true;
+        #[cfg(windows)]
+        if config::is_incoming_only() {
+            crate::izidesk_diario::estacao(&format!(
+                "conexão #{} autenticada ({})",
+                self.inner.id(),
+                if self.file_transfer.is_some() {
+                    "transferência de arquivos"
+                } else if self.port_forward_socket.is_some() {
+                    "redirecionamento de porta"
+                } else if self.terminal {
+                    "terminal"
+                } else {
+                    "tela"
+                }
+            ));
+        }
         self.unauthorized_id = None;
         // One-time means gone once it has let a peer in, not once that peer
         // leaves. This session's later logins come in on the password the
@@ -2364,6 +2380,16 @@ impl Connection {
         if self.izidesk_sessoes_enviadas.as_deref() == Some(assinatura.as_str()) {
             return;
         }
+        crate::izidesk_diario::estacao(&format!(
+            "conexão #{}: {} {}",
+            self.inner.id(),
+            if self.izidesk_sessoes_enviadas.is_none() {
+                "mandou as sessões ao Operador:"
+            } else {
+                "as sessões mudaram (mandou ao Operador):"
+            },
+            crate::platform::windows::izidesk_sessoes_para_o_diario()
+        ));
         self.izidesk_sessoes_enviadas = Some(assinatura);
         let mut misc = Misc::new();
         misc.set_izidesk_sessions(WindowsSessions {
@@ -2727,6 +2753,10 @@ impl Connection {
                 {
                     self.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::PermanentPassword);
                     log::info!("IZIDESK: entrada com a senha anterior (a nova ainda não foi confirmada)");
+                    crate::izidesk_diario::estacao(&format!(
+                        "conexão #{}: entrou com a senha anterior (a nova ainda não foi confirmada pela Plataforma)",
+                        self.inner.id()
+                    ));
                     return true;
                 }
             }
@@ -3148,6 +3178,13 @@ impl Connection {
                     return true;
                 }
                 if !self.validate_password(allow_logon_screen_password) {
+                    #[cfg(windows)]
+                    if config::is_incoming_only() {
+                        crate::izidesk_diario::estacao(&format!(
+                            "conexão #{}: senha recusada",
+                            self.inner.id()
+                        ));
+                    }
                     self.update_failure_with_scope(failure, false, 0, FailureScope::Default);
                     self.check_update_temporary_password(false);
                     self.send_login_error(crate::client::LOGIN_MSG_PASSWORD_WRONG)
@@ -4118,17 +4155,45 @@ impl Connection {
                             crate::platform::get_current_process_session_id()
                         {
                             let sessions = crate::platform::get_available_sessions(false);
+                            let conexoes = raii::AuthedConnID::non_port_forward_conn_count();
                             if crate::platform::is_installed()
                                 && crate::platform::is_share_rdp()
-                                && raii::AuthedConnID::non_port_forward_conn_count() == 1
+                                && conexoes == 1
                                 && sessions.len() > 1
                                 && current_process_sid != sid
                                 && sessions.iter().any(|e| e.sid == sid)
                             {
+                                if config::is_incoming_only() {
+                                    crate::izidesk_diario::estacao(&format!(
+                                        "conexão #{}: o Operador escolheu a sessão {}; pedindo a troca ao serviço",
+                                        self.inner.id(),
+                                        sid
+                                    ));
+                                }
                                 std::thread::spawn(move || {
                                     let _ = ipc::connect_to_user_session(Some(sid));
                                 });
                                 return false;
+                            }
+                            if config::is_incoming_only() {
+                                let texto = if current_process_sid == sid {
+                                    "é esta; começa a imagem".to_owned()
+                                } else {
+                                    // Pediu outra sessão e não deu para trocar: a imagem é desta.
+                                    format!(
+                                        "não deu para trocar (instalado: {}, outras sessões: {}, conexões: {}, sessões: {}); a imagem é desta",
+                                        crate::platform::is_installed(),
+                                        crate::platform::is_share_rdp(),
+                                        conexoes,
+                                        crate::platform::windows::izidesk_sessoes_para_o_diario()
+                                    )
+                                };
+                                crate::izidesk_diario::estacao(&format!(
+                                    "conexão #{}: o Operador escolheu a sessão {}: {}",
+                                    self.inner.id(),
+                                    sid,
+                                    texto
+                                ));
                             }
                             if self.file_transfer.is_some() {
                                 if let Some((dir, show_hidden)) = self.delayed_read_dir.take() {
@@ -5397,6 +5462,14 @@ impl Connection {
         // But it's not necessary now and we have to consider two audio services(client, server).
         crate::audio_service::set_voice_call_input_device(None, true);
         log::info!("#{} Connection closed: {}", self.inner.id(), reason);
+        #[cfg(windows)]
+        if config::is_incoming_only() && self.authorized {
+            crate::izidesk_diario::estacao(&format!(
+                "conexão #{} fechada: {}",
+                self.inner.id(),
+                reason
+            ));
+        }
         if lock
             && self.lock_after_session_end
             && self.keyboard

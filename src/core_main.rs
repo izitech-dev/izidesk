@@ -410,6 +410,14 @@ pub fn core_main() -> Option<CoreMainAction> {
             return None;
         } else if args[0] == "--server" {
             log::info!("start --server with user {}", crate::username());
+            #[cfg(windows)]
+            if hbb_common::config::is_incoming_only() {
+                crate::izidesk_diario::estacao(&format!(
+                    "IZIDESK aberto nesta sessão; {}; sessões: {}",
+                    crate::platform::windows::izidesk_console_para_o_diario(),
+                    crate::platform::windows::izidesk_sessoes_para_o_diario()
+                ));
+            }
             #[cfg(target_os = "linux")]
             {
                 hbb_common::allow_err!(crate::platform::check_autostart_config());

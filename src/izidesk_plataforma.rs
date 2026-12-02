@@ -358,6 +358,11 @@ async fn laco() {
     };
     if let Some(r) = retomada {
         log::info!("IZIDESK: o processo recomeçou; a Estação {} segue com a mesma senha", r.id);
+        crate::izidesk_diario::estacao(&format!(
+            "Plataforma: o processo recomeçou; a Estação {} segue com a mesma senha{}",
+            r.id,
+            if r.confirmada { "" } else { " (a última troca não foi confirmada: troca de novo)" }
+        ));
         if r.confirmada {
             trocar_agora = false;
             // Se havia atendimento, ele acabou agora; o Operador reconectando zera o prazo.
@@ -394,11 +399,15 @@ async fn laco() {
                 em_atendimento = true;
                 trocar_em = None;
                 retomada_mudou = true;
+                crate::izidesk_diario::estacao("Plataforma: atendimento começou");
             }
         } else if em_atendimento {
             em_atendimento = false;
             trocar_em = Some(agora() + TROCA_DEPOIS_DO_ATENDIMENTO);
             retomada_mudou = true;
+            crate::izidesk_diario::estacao(
+                "Plataforma: atendimento acabou; a senha troca daqui a 10 minutos se ninguém voltar",
+            );
         }
         if sessoes == 0 && trocar_em.map(|t| agora() >= t).unwrap_or(false) {
             trocar_em = None;
@@ -407,6 +416,9 @@ async fn laco() {
         if trocar_agora {
             // Se o motor recusar, tenta de novo no segundo seguinte; a anterior segue valendo.
             if let Some(nova) = trocar_senha() {
+                crate::izidesk_diario::estacao(
+                    "Plataforma: senha nova criada; a anterior vale até a Plataforma confirmar",
+                );
                 senha = Some(nova);
                 senha_a_enviar = true;
                 trocar_agora = false;
@@ -494,6 +506,9 @@ async fn laco() {
                         continue;
                     }
                     log::info!("IZIDESK: Estação {id} enrolada na Plataforma");
+                    crate::izidesk_diario::estacao(&format!(
+                        "Plataforma: enrolada como Estação {id}"
+                    ));
                     estacao = Some(Estacao { id, credencial });
                     id_na_janela = false;
                     retomada_mudou = true;
@@ -509,6 +524,14 @@ async fn laco() {
                     senha_a_enviar = false;
                     guardar_anterior(None);
                     retomada_mudou = true;
+                    crate::izidesk_diario::estacao(
+                        "Plataforma: confirmou a senha nova; a anterior deixa de valer",
+                    );
+                }
+                if falhas >= FALHAS_ATE_AVISAR {
+                    crate::izidesk_diario::estacao(&format!(
+                        "Plataforma: voltou a responder depois de {falhas} falhas"
+                    ));
                 }
                 falhas = 0;
                 batimento = batimento_pedido(&dados);
@@ -519,6 +542,7 @@ async fn laco() {
                 // A credencial deixou de valer (a Estação foi revogada ou reenrolada):
                 // enrola de novo, com a senha atual (numa retomada ela não é conhecida: troca).
                 log::info!("IZIDESK: credencial recusada; enrolando de novo");
+                crate::izidesk_diario::estacao("Plataforma: credencial recusada; enrolando de novo");
                 estacao = None;
                 if senha.is_none() {
                     trocar_agora = true;
@@ -530,12 +554,20 @@ async fn laco() {
             Resposta::Recusado(401) => {
                 // O Token deste programa não vale mais: só uma versão nova resolve.
                 log::warn!("IZIDESK: Token de Provisionamento recusado");
+                crate::izidesk_diario::estacao(
+                    "Plataforma: este programa foi recusado (Token de Provisionamento); precisa de versão nova",
+                );
                 gravar_id("");
                 gravar_estado(ESTADO_ATUALIZAR);
                 proxima_chamada = Instant::now() + ESPERA_COM_TOKEN_RECUSADO;
             }
             Resposta::Recusado(estado) => {
                 log::warn!("IZIDESK: a Plataforma recusou o pedido ({estado})");
+                crate::izidesk_diario::conta(
+                    "plataforma",
+                    "recusou",
+                    &format!("a Plataforma recusou o pedido ({estado})"),
+                );
                 falhas += 1;
                 if falhas >= FALHAS_ATE_AVISAR {
                     gravar_estado(ESTADO_SEM_PLATAFORMA);
@@ -543,6 +575,11 @@ async fn laco() {
                 proxima_chamada = Instant::now() + batimento;
             }
             Resposta::Falhou => {
+                crate::izidesk_diario::conta(
+                    "plataforma",
+                    "sem-resposta",
+                    "a Plataforma não respondeu (fica tentando no ritmo do batimento)",
+                );
                 falhas += 1;
                 if falhas >= FALHAS_ATE_AVISAR {
                     gravar_estado(ESTADO_SEM_PLATAFORMA);

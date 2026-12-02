@@ -2777,6 +2777,14 @@ pub fn main_get_common(key: String) -> String {
         if key == "izidesk-copia" {
             return crate::izidesk::modo_da_copia();
         }
+        // IZIDESK: uma linha da tela no diário ("quem|texto"; sem "|", é o Operador).
+        if let Some(linha) = key.strip_prefix("izidesk-diario:") {
+            match linha.split_once('|') {
+                Some((quem, texto)) => crate::izidesk_diario::escreve(quem, texto),
+                None => crate::izidesk_diario::operador(linha),
+            }
+            return "".to_owned();
+        }
         // IZIDESK Operador: a gravação desta sessão que acabou de ser salva (o caminho), ou "".
         if let Some(id) = key.strip_prefix("izidesk-gravacao-salva:") {
             return scrap::record::izidesk_toma_gravacao_salva(id).unwrap_or_default();

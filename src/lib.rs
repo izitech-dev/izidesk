@@ -32,6 +32,8 @@ pub mod izidesk_plataforma;
 /// IZIDESK Operador: o acesso de uma Estação, pedido à Plataforma.
 #[cfg(windows)]
 pub mod izidesk_operador;
+/// IZIDESK: o diário, uma linha por etapa do atendimento, nas duas pontas.
+pub mod izidesk_diario;
 #[cfg(not(any(
     target_os = "android",
     target_os = "ios",

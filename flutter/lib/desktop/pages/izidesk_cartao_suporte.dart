@@ -93,9 +93,24 @@ Widget _icone(String nome, double tamanho, Color cor) {
   );
 }
 
+/// O modo vitrine (`IZIDESK.exe --cm --izidesk-vitrine`): o cartão com um atendimento
+/// fictício, sem conexão nenhuma, para medir a janela antes de entregar uma versão.
+bool izideskVitrine = false;
+
 /// Os atendimentos que de fato estão em curso (autenticados e não encerrados).
-List<Client> _atendimentos(ServerModel modelo) =>
-    modelo.clients.where((c) => c.authorized && !c.disconnected).toList();
+List<Client> _atendimentos(ServerModel modelo) {
+  if (izideskVitrine) {
+    return [
+      Client(1, true, false, false, 'Suporte IZITECH', '000000000', true, true, true),
+    ];
+  }
+  return modelo.clients.where((c) => c.authorized && !c.disconnected).toList();
+}
+
+/// Uma linha no diário do Cliente (a pasta "diario" junto dos registros, na conta da pessoa).
+void _diario(String texto) {
+  bind.mainGetCommon(key: 'izidesk-diario:janela|$texto').ignore();
+}
 
 // ---------------------------------------------------------------- a janela
 
@@ -114,24 +129,22 @@ Future<void> izideskCartaoMostraJanela({bool inicio = false}) async {
       title: 'IZIDESK',
     );
     await windowManager.waitUntilReadyToShow(opcoes, null);
-    // Sem moldura, sem a sombra e a borda do Windows e com fundo transparente: na tela fica só
-    // o cartão (o "sem título" anterior deixava a linha reta em volta, no Windows 10).
-    await windowManager.setAsFrameless();
-    await windowManager.setHasShadow(false);
+    // Fundo transparente e a janela "solta" (sem barra, sem borda, sem moldura), feita direto no
+    // Windows: na tela fica só o cartão. Ver lib/native/izidesk_janela.dart.
     await windowManager.setBackgroundColor(Colors.transparent);
     await windowManager.setResizable(false);
-    izideskTiraBordaDoWindows('FLUTTER_RUNNER_WIN32_WINDOW');
+    final relato = izideskJanelaSolta('FLUTTER_RUNNER_WIN32_WINDOW');
+    _diario('cartão${izideskVitrine ? ' (vitrine)' : ''}: janela preparada: $relato');
     bind.mainHideDock();
   }
-  // Conexão ainda se autenticando (ou já encerrada): nada para mostrar.
+  // Conexão ainda se autenticando (ou já encerrada): nada para mostrar. Sem setOpacity: ele
+  // liga o modo "em camadas" da janela, que estraga a transparência.
   if (_atendimentos(gFFI.serverModel).isEmpty) {
-    await windowManager.setOpacity(0);
     await windowManager.hide();
     return;
   }
   await windowManager.setAlwaysOnTop(true);
   await windowManager.setSkipTaskbar(true);
-  await windowManager.setOpacity(1);
   await windowManager.show(inactive: true);
 }
 

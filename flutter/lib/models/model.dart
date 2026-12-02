@@ -126,6 +126,8 @@ class FfiModel with ChangeNotifier {
   DateTime? _offlineReconnectStartTime;
   // IZIDESK Operador: desde quando a conexão está caída (a volta à Estação, sem aviso de erro).
   DateTime? _izideskQuedaDesde;
+  // IZIDESK Operador: quantas tentativas de volta já foram desde a queda.
+  int _izideskTentativas = 0;
   bool _androidDocumentPickerActive = false;
   bool _androidDocumentPickerInterruptedConnection = false;
   bool _viewOnly = false;
@@ -895,6 +897,12 @@ class FfiModel with ChangeNotifier {
             evt['original_height'] ?? kInvalidResolutionValue.toString()) ??
         kInvalidResolutionValue;
     newDisplay._scale = _pi.scaleOfDisplay(display);
+    // A troca de monitor pode chegar no meio de uma reconexão, com a lista de monitores ainda
+    // vazia (visto no Operador em 02/12): sem o monitor na lista, não há o que atualizar.
+    if (display < 0 || display >= _pi.displays.length) {
+      debugPrint('switch display $display ignored: ${_pi.displays.length} displays');
+      return;
+    }
     _pi.displays[display] = newDisplay;
 
     if (!_pi.isSupportMultiUiSession || _pi.currentDisplay == display) {
@@ -1050,6 +1058,14 @@ class FfiModel with ChangeNotifier {
     } else if (type == 'elevation-error') {
       showElevationError(sessionId, type, title, text, dialogManager);
     } else if (type == 'relay-hint' || type == 'relay-hint2') {
+      // IZIDESK Operador: a conexão direta caiu (erro 10054: um logoff, uma troca de usuário na
+      // Estação). Se já tinha conectado, é a volta automática, como qualquer queda; o aviso do
+      // motor ("Conectar via relay") só na primeira conexão.
+      if (izideskOperador &&
+          (_pi.isSet.isTrue || _izideskQuedaDesde != null || izideskTemVolta(peerId))) {
+        _izideskVolta(sessionId, peerId, dialogManager, true);
+        return;
+      }
       showRelayHintDialog(sessionId, type, title, text, dialogManager, peerId);
     } else if (text == kMsgboxTextWaitingForImage) {
       showConnectedWaitingForImage(dialogManager, sessionId, type, title, text);
@@ -1075,16 +1091,21 @@ class FfiModel with ChangeNotifier {
   }
 
   /// IZIDESK Operador: "Entrando na sessão de …", "… saiu do Windows" ou "Reconectando", com as
-  /// tentativas a 1, 2, 4 e depois a cada 8 segundos. Passado 1 minuto sem voltar (ou se o motor
-  /// desistir antes), "A Estação não voltou", com Tentar de novo também pelo servidor do IZIDESK.
+  /// tentativas a 1, 2, 4 e depois a cada 8 segundos; da terceira em diante, pelo servidor do
+  /// IZIDESK (a conexão direta pode não voltar, e por ele volta). Passado 1 minuto sem voltar (ou
+  /// se o motor desistir antes), "A Estação não voltou", com Tentar de novo pelo servidor.
   void _izideskVolta(SessionID sessionId, String peerId,
       OverlayDialogManager dialogManager, bool hasRetry) {
     final agora = DateTime.now();
-    _izideskQuedaDesde ??= agora;
+    if (_izideskQuedaDesde == null) {
+      _izideskQuedaDesde = agora;
+      _izideskTentativas = 0;
+    }
     _timer?.cancel();
     _timer = null;
     if (!hasRetry || agora.difference(_izideskQuedaDesde!) > const Duration(seconds: 60)) {
       _izideskQuedaDesde = null;
+      _izideskTentativas = 0;
       _reconnects = 1;
       izideskAvisoFinal(dialogManager,
           motor: peerId,
@@ -1093,13 +1114,18 @@ class FfiModel with ChangeNotifier {
           aoTentar: () {
             _reconnects = 1;
             _offlineReconnectStartTime = null;
+            izideskDiario('$peerId: o técnico pediu para tentar de novo (pelo servidor do IZIDESK)');
             reconnect(dialogManager, sessionId, true);
           });
       return;
     }
-    izideskMostraVolta(dialogManager, peerId);
+    izideskMostraVolta(peerId);
+    _izideskTentativas++;
+    final pelaRetransmissao = _izideskTentativas >= 3;
+    izideskDiario('$peerId: volta, tentativa $_izideskTentativas em ${_reconnects}s'
+        '${pelaRetransmissao ? ' (pelo servidor do IZIDESK)' : ''}');
     _timer = Timer(Duration(seconds: _reconnects), () {
-      reconnect(dialogManager, sessionId, false);
+      reconnect(dialogManager, sessionId, pelaRetransmissao);
     });
     _reconnects = min(_reconnects * 2, 8);
   }
@@ -1252,8 +1278,8 @@ class FfiModel with ChangeNotifier {
     dialogManager.dismissAll();
     // IZIDESK Operador: durante a volta à Estação o cartão continua na tela a cada tentativa.
     final motor = parent.target?.id ?? '';
-    if (izideskOperador && izideskCartaoDaVolta.containsKey(motor)) {
-      izideskMostraVolta(dialogManager, motor);
+    if (izideskOperador && izideskTemVolta(motor)) {
+      izideskMostraVolta(motor);
       return;
     }
     dialogManager.showLoading(translate('Connecting...'),
@@ -1323,8 +1349,7 @@ class FfiModel with ChangeNotifier {
 
     if (waitForFirstImage.isFalse) return;
     // IZIDESK Operador: com o cartão da volta na tela, ele fica até a primeira imagem.
-    final comCartao =
-        izideskOperador && izideskCartaoDaVolta.containsKey(parent.target?.id ?? '');
+    final comCartao = izideskOperador && izideskTemVolta(parent.target?.id ?? '');
     if (!comCartao) dialogManager.show(
       (setState, close, context) => CustomAlertDialog(
           title: null,
@@ -1592,9 +1617,13 @@ class FfiModel with ChangeNotifier {
         _reconnects = 1;
         _offlineReconnectStartTime = null;
         _izideskQuedaDesde = null;
+        _izideskTentativas = 0;
         resetRestartReconnectState();
         waitForFirstImage.value = true;
         isRefreshing = false;
+        // IZIDESK Operador: a conexão chegou; o cartão da volta sai com a primeira imagem ou,
+        // se esse aviso não vier, quando a Estação confirmar a sessão escolhida.
+        if (izideskOperador) izideskConectou(peerId);
       }
       Map<String, dynamic> features = json.decode(evt['features']);
       _pi.features.privacyMode = features['privacy_mode'] == true;
@@ -4475,7 +4504,7 @@ class FFI {
       ffiModel.resetRestartReconnectState();
       dialogManager.dismissAll();
       // IZIDESK Operador: a imagem chegou; o cartão da volta sai.
-      if (izideskOperador) izideskAcabouAVolta(dialogManager, id);
+      if (izideskOperador) izideskAcabouAVolta(id);
       try {
         await canvasModel.updateViewStyle();
         await canvasModel.updateScrollStyle();

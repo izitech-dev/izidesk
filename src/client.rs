@@ -5020,6 +5020,19 @@ pub trait Interface: Send + Clone + 'static + Sized {
         // force relay
         let errno = errno::errno().0;
         log::error!("Connection closed: {err}({errno})");
+        if hbb_common::config::is_outgoing_only() {
+            crate::izidesk_diario::operador(&format!(
+                "{}: a conexão caiu ({}{}): {}",
+                self.get_id(),
+                match direct {
+                    Some(true) => "direta",
+                    Some(false) => "pelo servidor do IZIDESK",
+                    None => "antes de conectar",
+                },
+                if received { ", já tinha imagem" } else { "" },
+                err
+            ));
+        }
         if direct == Some(true)
             && ((cfg!(windows) && (errno == 10054 || err.contains("10054")))
                 || (!cfg!(windows) && (errno == 104 || err.contains("104")))
