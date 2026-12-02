@@ -85,7 +85,10 @@ enum _Tipo { neutro, ok, ocupado, erro }
 class _Aviso {
   final _Tipo tipo;
   final String texto;
-  const _Aviso(this.tipo, this.texto);
+
+  /// A segunda linha, menor (só no aviso da sessão de acesso remoto).
+  final String? detalhe;
+  const _Aviso(this.tipo, this.texto, {this.detalhe});
 }
 
 class _CoresDoAviso {
@@ -136,6 +139,9 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
   String _copia = '';
   // O serviço do IZIDESK instalado: '' (não lido), 'rodando' ou 'parado'.
   String _servico = '';
+  // Esta janela está numa sessão de acesso remoto e o IZIDESK instalado atende a tela principal:
+  // a ID que ele gravou para as outras sessões (amostra aprovada repaginacao-v1, item 10), ou ''.
+  String _idDeOutraSessao = '';
   // A pergunta antes de fechar com o suporte conectado.
   bool _confirmaFechar = false;
 
@@ -206,13 +212,33 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
           (_tique % 5 == 1 || servico.isEmpty)) {
         servico = await bind.mainGetCommon(key: 'izidesk-servico');
       }
+      // Sem resposta do IZIDESK instalado, com o serviço no ar: se ele está atendendo outra
+      // sessão (esta janela foi aberta numa sessão de acesso remoto), a ID vem do arquivo que ele
+      // grava a cada minuto.
+      var outra = _idDeOutraSessao;
+      if (n == 1 && id.isNotEmpty) {
+        outra = '';
+      } else if (_instalado && servico == 'rodando' && _tique % 2 == 0) {
+        outra = '';
+        final partes =
+            (await bind.mainGetCommon(key: 'izidesk-estacao-publica')).split('|');
+        if (partes.length == 4) {
+          final idade = int.tryParse(partes[2]) ?? 9999;
+          final atendida = partes[1];
+          if (idade <= 180 && atendida.isNotEmpty && atendida != '0' && atendida != partes[3]) {
+            final cru = partes[0];
+            outra = '${cru.substring(0, 3)} ${cru.substring(3, 6)} ${cru.substring(6)}';
+          }
+        }
+      }
       if (!mounted) return;
       if (id != _id ||
           n != _estadoDoServico ||
           plataforma != _plataforma ||
           !_leuEstado ||
           sessoes != _sessoes ||
-          servico != _servico) {
+          servico != _servico ||
+          outra != _idDeOutraSessao) {
         setState(() {
           _id = id;
           _estadoDoServico = n;
@@ -220,6 +246,7 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
           _leuEstado = true;
           _sessoes = sessoes;
           _servico = servico;
+          _idDeOutraSessao = outra;
         });
       }
     } catch (_) {
@@ -240,6 +267,11 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
     if (_instalado && _servico == 'parado') {
       return const _Aviso(
           _Tipo.erro, 'O serviço do IZIDESK está parado. Clique em Instalar.');
+    }
+    // Aberto numa sessão de acesso remoto: o IZIDESK atende a tela principal.
+    if (_idDeOutraSessao.isNotEmpty) {
+      return const _Aviso(_Tipo.ocupado, 'Atendendo a tela principal deste computador',
+          detalhe: 'Você está numa sessão de acesso remoto. O suporte conecta pela ID acima.');
     }
     if (!_leuEstado || _estadoDoServico == 0) {
       return const _Aviso(_Tipo.neutro, 'Iniciando…');
@@ -263,8 +295,9 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
   }
 
   void _copiar() {
-    if (_id.isEmpty) return;
-    Clipboard.setData(ClipboardData(text: _id.replaceAll(' ', '')));
+    final id = _id.isNotEmpty ? _id : _idDeOutraSessao;
+    if (id.isEmpty) return;
+    Clipboard.setData(ClipboardData(text: id.replaceAll(' ', '')));
     _copiadoTimer?.cancel();
     setState(() => _copiado = true);
     _copiadoTimer = Timer(const Duration(seconds: 2), () {
@@ -389,9 +422,11 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
                       _cartaoDaId(),
                       const SizedBox(height: 16),
                       _selo(),
-                      const SizedBox(height: 24),
+                      // O aviso de duas linhas (sessão de acesso remoto) ganha 16 px de altura;
+                      // os espaços em volta cedem o mesmo tanto, e a janela não muda.
+                      SizedBox(height: _aviso.detalhe == null ? 24 : 16),
                       _avisoDeEstado(),
-                      const SizedBox(height: 16),
+                      SizedBox(height: _aviso.detalhe == null ? 16 : 8),
                       _rodape(),
                     ],
                   ),
@@ -500,7 +535,9 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
                     fit: BoxFit.scaleDown,
                     alignment: Alignment.centerLeft,
                     child: Text(
-                      _id.isEmpty ? '— — —' : _id,
+                      _id.isNotEmpty
+                          ? _id
+                          : (_idDeOutraSessao.isNotEmpty ? _idDeOutraSessao : '— — —'),
                       maxLines: 1,
                       softWrap: false,
                       style: _t(38,
@@ -598,7 +635,7 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
     final pulsa = aviso.tipo == _Tipo.ok || aviso.tipo == _Tipo.neutro;
     return AnimatedContainer(
       duration: const Duration(milliseconds: 180),
-      height: 44,
+      height: aviso.detalhe == null ? 44 : 60,
       padding: const EdgeInsets.symmetric(horizontal: 14),
       decoration: BoxDecoration(
         color: cores.fundo,
@@ -648,10 +685,25 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
           const SizedBox(width: 10),
           Expanded(
             // Duas linhas: só a frase do programa vencido precisa da segunda.
-            child: Text(aviso.texto,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: _t(13.5, w: FontWeight.w600, c: cores.texto, lh: 18)),
+            child: aviso.detalhe == null
+                ? Text(aviso.texto,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: _t(13.5, w: FontWeight.w600, c: cores.texto, lh: 18))
+                : Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(aviso.texto,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: _t(13.5, w: FontWeight.w700, c: cores.texto, lh: 18)),
+                      Text(aviso.detalhe!,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: _t(11.6, c: const Color(0xFF2F6F8C), lh: 15)),
+                    ],
+                  ),
           ),
         ],
       ),

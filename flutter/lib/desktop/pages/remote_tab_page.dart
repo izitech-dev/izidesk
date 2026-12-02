@@ -185,7 +185,7 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
       tabController.closeBy(chave);
       return;
     }
-    final nome = izideskNomesDasSessoes[chave] ?? chave;
+    final nome = izideskNomeDaEstacao(chave);
     final confirmou = await izideskPergunta(
       titulo: 'Encerrar o atendimento',
       texto: 'A tela de $nome fecha, e a Estação deixa de ser controlada.',

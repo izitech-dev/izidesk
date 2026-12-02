@@ -28,16 +28,22 @@ const double _kAlturaDasAbas = kIzideskAlturaDasAbas;
 /// O cabeçalho e as abas, na escala de exibição. Some em tela cheia.
 class IzideskMoldura extends StatelessWidget {
   final DesktopTabController controller;
-  final VoidCallback aoNovaConexao;
+
+  /// O "+" das abas. Sem ele (a janela de Transferência de arquivos), o botão não aparece.
+  final VoidCallback? aoNovaConexao;
   final void Function(String chave) aoFecharAba;
   final Future<void> Function() aoFecharJanela;
+
+  /// O que vem depois do nome da Estação na aba (" · Arquivos" na Transferência de arquivos).
+  final String sufixoDaAba;
 
   const IzideskMoldura({
     Key? key,
     required this.controller,
-    required this.aoNovaConexao,
+    this.aoNovaConexao,
     required this.aoFecharAba,
     required this.aoFecharJanela,
+    this.sufixoDaAba = '',
   }) : super(key: key);
 
   @override
@@ -62,6 +68,7 @@ class IzideskMoldura extends StatelessWidget {
                 controller: controller,
                 aoNovaConexao: aoNovaConexao,
                 aoFecharAba: aoFecharAba,
+                sufixo: sufixoDaAba,
               ),
             ),
           ),
@@ -308,14 +315,16 @@ class _BotaoDaEscala extends StatelessWidget {
 
 class _Abas extends StatelessWidget {
   final DesktopTabController controller;
-  final VoidCallback aoNovaConexao;
+  final VoidCallback? aoNovaConexao;
   final void Function(String chave) aoFecharAba;
+  final String sufixo;
 
   const _Abas({
     Key? key,
     required this.controller,
     required this.aoNovaConexao,
     required this.aoFecharAba,
+    this.sufixo = '',
   }) : super(key: key);
 
   @override
@@ -347,6 +356,7 @@ class _Abas extends StatelessWidget {
                         child: _Aba(
                           key: ValueKey(abas[i].key),
                           aba: abas[i],
+                          sufixo: sufixo,
                           ativa: i == selecionada,
                           podeFechar: !soUmaNova,
                           aoEscolher: () => controller.jumpToByKey(abas[i].key),
@@ -359,7 +369,7 @@ class _Abas extends StatelessWidget {
             ),
             if (selecionada >= 0 && selecionada < abas.length)
               _DicaDoMouseRelativo(chave: abas[selecionada].key),
-            Padding(
+            if (aoNovaConexao != null) Padding(
               padding: const EdgeInsets.only(bottom: 3),
               child: Tooltip(
                 message: 'Abrir outra aba de conexão',
@@ -390,6 +400,7 @@ class _Abas extends StatelessWidget {
 
 class _Aba extends StatefulWidget {
   final TabInfo aba;
+  final String sufixo;
   final bool ativa;
   final bool podeFechar;
   final VoidCallback aoEscolher;
@@ -398,6 +409,7 @@ class _Aba extends StatefulWidget {
   const _Aba({
     Key? key,
     required this.aba,
+    this.sufixo = '',
     required this.ativa,
     required this.podeFechar,
     required this.aoEscolher,
@@ -414,9 +426,9 @@ class _AbaState extends State<_Aba> {
   String get _rotulo {
     final chave = widget.aba.key;
     if (izideskEhNovaConexao(chave)) return 'Nova Conexão';
-    final nome = izideskNomesDasSessoes[chave];
-    if (nome != null && nome.isNotEmpty) return nome;
-    return getDesktopTabLabel(chave, '');
+    final nome = izideskNomeDaEstacao(chave);
+    if (nome != chave) return '$nome${widget.sufixo}';
+    return '${getDesktopTabLabel(chave, '')}${widget.sufixo}';
   }
 
   String _dicaDoPonto(bool conectado) {

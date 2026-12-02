@@ -29,6 +29,7 @@ import 'package:window_manager/window_manager.dart';
 import 'package:window_size/window_size.dart' as window_size;
 
 import '../consts.dart';
+import 'common/izidesk_operador_visual.dart';
 import 'common/widgets/overlay.dart';
 import 'mobile/pages/file_manager_page.dart';
 import 'mobile/pages/remote_page.dart';
@@ -306,9 +307,23 @@ class MyTheme {
   );
 
   //tooltip
-  static TooltipThemeData tooltipTheme() {
+  // IZIDESK: a dica escura da barra aprovada (amostra repaginacao-v1, item 7), em todos os botões
+  // do Operador e do Cliente; no tema escuro, clara.
+  static TooltipThemeData tooltipTheme({bool escuro = false}) {
     return TooltipThemeData(
-      waitDuration: Duration(seconds: 1, milliseconds: 500),
+      waitDuration: const Duration(milliseconds: 500),
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+      decoration: BoxDecoration(
+        color: escuro ? const Color(0xFFEAF1FA) : const Color(0xFF0B1B33),
+        borderRadius: BorderRadius.circular(7),
+      ),
+      textStyle: TextStyle(
+        fontFamily: 'Segoe UI Variable Text',
+        fontFamilyFallback: const ['Segoe UI'],
+        fontSize: 11.5,
+        fontWeight: FontWeight.w600,
+        color: escuro ? const Color(0xFF020812) : Colors.white,
+      ),
     );
   }
 
@@ -514,7 +529,7 @@ class MyTheme {
     tabBarTheme: const TabBarTheme(
       labelColor: Colors.white70,
     ),
-    tooltipTheme: tooltipTheme(),
+    tooltipTheme: tooltipTheme(escuro: true),
     splashColor: (isDesktop || isWebDesktop) ? Colors.transparent : null,
     highlightColor: (isDesktop || isWebDesktop) ? Colors.transparent : null,
     splashFactory: (isDesktop || isWebDesktop) ? NoSplash.splashFactory : null,
@@ -888,10 +903,14 @@ class OverlayDialogManager {
             }
             innerClicked = false;
           },
+          // IZIDESK Operador: o véu é só o do diálogo (a moldura IZIDESK pinta o dela); antes eram
+          // dois véus, um sobre o outro.
           child: Container(
-              color: Theme.of(context).brightness == Brightness.light
-                  ? Colors.black12
-                  : Colors.black45,
+              color: izideskOperador
+                  ? Colors.transparent
+                  : Theme.of(context).brightness == Brightness.light
+                      ? Colors.black12
+                      : Colors.black45,
               child: StatefulBuilder(builder: (context, setState) {
                 return Listener(
                   onPointerUp: (_) => innerClicked = true,
@@ -926,6 +945,18 @@ class OverlayDialogManager {
         }
       }
 
+      // IZIDESK Operador: o cartão de "acontecendo agora" no lugar do círculo azul.
+      if (izideskOperador) {
+        return IzDialogo(
+          aoCancelar: showCancel ? cancel : null,
+          corpo: izideskCartaoAgora(
+            titulo: translate(text),
+            texto: 'Leva alguns segundos.',
+            passo: 'Aguarde',
+            aoCancelar: showCancel ? cancel : null,
+          ),
+        );
+      }
       return CustomAlertDialog(
         content: Container(
             constraints: const BoxConstraints(maxWidth: 240),
@@ -1046,6 +1077,11 @@ void showToast(String text,
     Alignment alignment = const Alignment(0.0, 0.8)}) {
   final overlayState = globalKey.currentState?.overlay;
   if (overlayState == null) return;
+  // IZIDESK Operador: o aviso rápido no padrão do Operador (amostra repaginacao-v1, item 4).
+  if (izideskOperador) {
+    izideskAvisoRapido(text, overlayState: overlayState);
+    return;
+  }
   final entry = OverlayEntry(builder: (context) {
     return IgnorePointer(
         child: Align(
@@ -1135,7 +1171,14 @@ class CustomAlertDialog extends StatelessWidget {
         }
         return KeyEventResult.ignored;
       },
-      child: AlertDialog(
+      // IZIDESK Operador: a moldura dos diálogos do Operador (amostra repaginacao-v1).
+      child: izideskOperador
+          ? izideskMolduraGenerica(context,
+              titulo: title,
+              conteudo: content,
+              acoes: actions,
+              restricao: contentBoxConstraints)
+          : AlertDialog(
           scrollable: true,
           title: title,
           content: ConstrainedBox(
@@ -1392,6 +1435,10 @@ Widget msgboxContent(String type, String title, String text) {
     return text;
   }
 
+  // IZIDESK Operador: o ícone no quadrado, o título e o texto, como os outros diálogos.
+  if (izideskOperador) {
+    return izideskConteudoDaMensagem(type, translate(title), translateText(text));
+  }
   return Row(
     children: [
       msgboxIcon(type),
@@ -3040,6 +3087,13 @@ Widget dialogButton(String text,
     Widget? icon,
     TextStyle? style,
     ButtonStyle? buttonStyle}) {
+  // IZIDESK Operador: os botões dos diálogos (o principal em ciano, o outro com borda).
+  if (izideskOperador) {
+    return Builder(
+        builder: (context) => izBotao(IzCores.of(context), translate(text),
+            aoTocar: onPressed,
+            tipo: isOutline ? IzTipoDeBotao.secundario : IzTipoDeBotao.principal));
+  }
   if (isDesktop || isWebDesktop) {
     if (isOutline) {
       return icon == null
@@ -3087,7 +3141,8 @@ String getWindowName({WindowType? overrideType}) {
     case WindowType.Main:
       return name;
     case WindowType.FileTransfer:
-      return "File Transfer - $name";
+      // IZIDESK Operador: o título em português (amostra repaginacao-v1, item 8).
+      return izideskOperador ? "Transferência de arquivos - $name" : "File Transfer - $name";
     case WindowType.ViewCamera:
       return "View Camera - $name";
     case WindowType.PortForward:
@@ -3269,6 +3324,27 @@ Widget preventMouseKeyBuilder({required Widget child, required bool block}) {
 
 Widget unreadMessageCountBuilder(RxInt? count,
     {double? size, double? fontSize}) {
+  // IZIDESK Operador: o número em ciano (amostra repaginacao-v1, item 7).
+  if (izideskOperador) {
+    return Obx(() => Offstage(
+        offstage: !((count?.value ?? 0) > 0),
+        child: Builder(builder: (context) {
+          final c = IzCores.of(context);
+          return Container(
+            constraints: const BoxConstraints(minWidth: 18),
+            height: 18,
+            padding: const EdgeInsets.symmetric(horizontal: 5),
+            decoration: BoxDecoration(
+              color: c.ciano,
+              borderRadius: BorderRadius.circular(9),
+            ),
+            alignment: Alignment.center,
+            child: Text("${count?.value ?? 0}",
+                maxLines: 1,
+                style: izTexto(10.5, c.cianoTinta, w: FontWeight.w800)),
+          );
+        })));
+  }
   return Obx(() => Offstage(
       offstage: !((count?.value ?? 0) > 0),
       child: Container(

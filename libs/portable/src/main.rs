@@ -178,7 +178,8 @@ fn setup(
         #[cfg(windows)]
         if _args.is_empty() {
             *_ui = true;
-            ui::setup();
+            // IZIDESK: a tela de abertura de cada programa (o Operador tem o nome dele).
+            ui::setup(reader.exe.to_lowercase().contains("operador"));
         }
         std::fs::remove_dir_all(&dir).ok();
     }

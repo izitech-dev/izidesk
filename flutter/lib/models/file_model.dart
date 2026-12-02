@@ -3,6 +3,20 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/izidesk_operador_visual.dart'
+    show
+        izideskOperador,
+        IzCores,
+        izTexto,
+        IzDialogo,
+        IzTeclas,
+        IzMoldura,
+        IzBotaoDoDialogo,
+        IzTipoDeBotao,
+        IzCampo,
+        izMarca,
+        izideskConfirma,
+        izideskNomeDaEstacao;
 import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/utils/download_paths.dart';
 import 'package:flutter_hbb/utils/event_loop.dart';
@@ -218,6 +232,40 @@ class FileModel {
   Future<bool?> showFileConfirmDialog(
       String title, String content, bool showCheckbox, bool isIdentical) async {
     fileConfirmCheckboxRemember = false;
+    // IZIDESK Operador: "Este arquivo já existe" (amostra aprovada repaginacao-v1, item 8):
+    // Cancelar, Pular e Substituir; "Fazer isto para todos os arquivos repetidos".
+    if (izideskOperador) {
+      return await parent.target?.dialogManager.show<bool?>(
+          (setState, Function(bool? v) close, context) {
+        final c = IzCores.of(context);
+        final nome = path.basename(content);
+        return IzDialogo(
+          aoConfirmar: () => close(true),
+          aoCancelar: () => close(false),
+          corpo: IzTeclas(
+            aoConfirmar: () => close(true),
+            aoCancelar: () => close(false),
+            filho: IzMoldura(
+              icone: 'arquivos',
+              titulo: 'Este arquivo já existe',
+              texto: '${nome.isEmpty ? content : nome} já existe no destino.'
+                  '${isIdentical ? ' Os dois arquivos são iguais.' : ''}',
+              extra: showCheckbox
+                  ? izMarca(c, 'Fazer isto para todos os arquivos repetidos',
+                      fileConfirmCheckboxRemember,
+                      (v) => setState(() => fileConfirmCheckboxRemember = v))
+                  : null,
+              botoes: [
+                IzBotaoDoDialogo('Cancelar', () => close(false)),
+                IzBotaoDoDialogo('Pular', () => close(null)),
+                IzBotaoDoDialogo('Substituir', () => close(true),
+                    tipo: IzTipoDeBotao.principal),
+              ],
+            ),
+          ),
+        );
+      });
+    }
     return await parent.target?.dialogManager.show<bool?>(
         (setState, Function(bool? v) close, context) {
       cancel() => close(false);
@@ -759,11 +807,46 @@ class FileController {
 
   bool _removeCheckboxRemember = false;
 
+  /// IZIDESK Operador: a pessoa já confirmou o apagar da seleção inteira; as perguntas arquivo
+  /// por arquivo do motor passam direto.
+  bool _izApagarConfirmado = false;
+
   Future<void> removeAction(SelectedItems items) async {
     _removeCheckboxRemember = false;
+    _izApagarConfirmado = false;
     if (items.isLocal != isLocal) {
       debugPrint("Failed to removeFile, wrong files");
       return;
+    }
+    // IZIDESK Operador: uma pergunta só para a seleção (amostra repaginacao-v1, item 8).
+    if (izideskOperador) {
+      final dm = dialogManager;
+      if (dm == null || items.items.isEmpty) return;
+      final nomes = items.items.map((e) => e.name).toList();
+      final String lista;
+      if (nomes.length == 1) {
+        lista = nomes.first;
+      } else if (nomes.length <= 3) {
+        lista = '${nomes.sublist(0, nomes.length - 1).join(', ')} e ${nomes.last}';
+      } else {
+        lista = '${nomes.take(2).join(', ')} e mais ${nomes.length - 2}';
+      }
+      final onde = isLocal
+          ? 'deste computador'
+          : 'da ${izideskNomeDaEstacao(rootState.target?.id ?? '')}';
+      final sim = await izideskConfirma(
+        dm,
+        icone: 'remover',
+        ruim: true,
+        titulo: nomes.length == 1 ? 'Apagar ${nomes.first}?' : 'Apagar ${nomes.length} itens?',
+        texto: nomes.length == 1
+            ? '$lista é apagado $onde. Ele não vai para a Lixeira.'
+            : '$lista são apagados $onde. Eles não vão para a Lixeira.',
+        confirmar: 'Apagar',
+        tipo: IzTipoDeBotao.perigo,
+      );
+      if (!sim) return;
+      _izApagarConfirmado = true;
     }
     final isWindows = options.value.isWindows;
     await Future.forEach(items.items.toList(), (Entry item) async {
@@ -881,6 +964,7 @@ class FileController {
 
   Future<bool?> showRemoveDialog(
       String title, String content, bool showCheckbox) async {
+    if (izideskOperador && _izApagarConfirmado) return true;
     return await dialogManager?.show<bool>(
         (setState, Function(bool v) close, context) {
       cancel() => close(false);
@@ -976,6 +1060,69 @@ class FileController {
   Future<void> renameAction(Entry item, bool isLocal) async {
     final textEditingController = TextEditingController(text: item.name);
     String? errorText;
+    // IZIDESK Operador: "Renomear" na moldura do Operador (amostra repaginacao-v1, item 8).
+    if (izideskOperador) {
+      dialogManager?.show((setState, close, context) {
+        textEditingController.addListener(() {
+          if (errorText != null) {
+            setState(() => errorText = null);
+          }
+        });
+        Future<void> renomeia() async {
+          final novo = textEditingController.text;
+          if (novo.isEmpty || novo == item.name) {
+            close();
+            return;
+          }
+          if (directory.value.entries.any((e) => e.name == novo)) {
+            setState(() => errorText = 'Já existe um item com esse nome.');
+            return;
+          }
+          if (!PathUtil.validName(novo, options.value.isWindows)) {
+            setState(() => errorText = 'Esse nome não vale nesse computador.');
+            return;
+          }
+          await bind.sessionRenameFile(
+              sessionId: sessionId,
+              actId: JobController.jobID.next(),
+              path: item.path,
+              newName: novo,
+              isRemote: !isLocal);
+          close();
+        }
+
+        final c = IzCores.of(context);
+        return IzDialogo(
+          aoConfirmar: renomeia,
+          aoCancelar: close,
+          corpo: IzTeclas(
+            aoConfirmar: renomeia,
+            aoCancelar: close,
+            filho: IzMoldura(
+              icone: 'lapis',
+              titulo: 'Renomear',
+              texto: item.name,
+              extra: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  IzCampo(controller: textEditingController, dica: 'Novo nome'),
+                  if (errorText != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Text(errorText!, style: izTexto(12, c.ruim, w: FontWeight.w600)),
+                    ),
+                ],
+              ),
+              botoes: [
+                IzBotaoDoDialogo('Cancelar', close),
+                IzBotaoDoDialogo('Renomear', renomeia, tipo: IzTipoDeBotao.principal),
+              ],
+            ),
+          ),
+        );
+      });
+      return;
+    }
     dialogManager?.show((setState, close, context) {
       textEditingController.addListener(() {
         if (errorText != null) {

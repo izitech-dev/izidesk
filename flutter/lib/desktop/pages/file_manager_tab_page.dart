@@ -3,7 +3,10 @@ import 'dart:convert';
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/izidesk_operador_visual.dart'
+    show izideskOperador, izideskNomeDaEstacao, izideskCarregaPreferencias, IzCores;
 import 'package:flutter_hbb/common/widgets/dialog.dart';
+import 'package:flutter_hbb/desktop/pages/izidesk_operador_janela.dart' show IzideskMoldura;
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/desktop/pages/file_manager_page.dart';
@@ -31,9 +34,18 @@ class _FileManagerTabPageState extends State<FileManagerTabPage> {
 
   _FileManagerTabPageState(Map<String, dynamic> params) {
     Get.put(DesktopTabController(tabType: DesktopTabType.fileTransfer));
+    _izideskIdDaJanela = params['windowId'] as int?;
+    if (izideskOperador) {
+      // IZIDESK Operador: o cabeçalho e as abas do Operador no lugar da barra de abas do motor
+      // (amostra aprovada repaginacao-v1, item 8).
+      stateGlobal.showTabBar.value = false;
+      stateGlobal.izideskSemBarraDeAbas = true;
+      izideskCarregaPreferencias();
+    }
     tabController.onSelected = (id) {
-      WindowController.fromWindowId(windowId())
-          .setTitle(getWindowNameWithId(id));
+      WindowController.fromWindowId(windowId()).setTitle(izideskOperador
+          ? 'Transferência de arquivos - ${izideskNomeDaEstacao(id)}'
+          : getWindowNameWithId(id));
     };
     tabController.onRemoved = (_, id) => onRemoveId(id);
     tabController.add(TabInfo(
@@ -109,9 +121,52 @@ class _FileManagerTabPageState extends State<FileManagerTabPage> {
     });
   }
 
+  /// IZIDESK Operador: fechar uma aba (com a anotação do fim, se houver).
+  Future<void> _izideskFechaAba(String chave) async {
+    if (await desktopTryShowTabAuditDialogCloseCancelled(
+      id: chave,
+      tabController: tabController,
+    )) {
+      return;
+    }
+    tabController.closeBy(chave);
+  }
+
+  /// IZIDESK Operador: o X do cabeçalho.
+  Future<void> _izideskFechaJanela() async {
+    if (await handleWindowCloseButton()) {
+      Future.delayed(Duration.zero, () async {
+        await WindowController.fromWindowId(windowId()).close();
+      });
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    final child = Scaffold(
+    final child = izideskOperador
+        ? Scaffold(
+            backgroundColor: IzCores.of(context).chao,
+            body: Column(
+              children: [
+                IzideskMoldura(
+                  controller: tabController,
+                  aoFecharAba: _izideskFechaAba,
+                  aoFecharJanela: _izideskFechaJanela,
+                  sufixoDaAba: ' · Arquivos',
+                ),
+                Expanded(
+                  child: DesktopTab(
+                    controller: tabController,
+                    onWindowCloseButton: handleWindowCloseButton,
+                    selectedBorderColor: MyTheme.accent,
+                    pageViewBuilder: (pageView) => pageView,
+                    labelGetter: DesktopTab.tablabelGetter,
+                  ),
+                ),
+              ],
+            ),
+          )
+        : Scaffold(
         backgroundColor: Theme.of(context).cardColor,
         body: DesktopTab(
           controller: tabController,
@@ -145,8 +200,11 @@ class _FileManagerTabPageState extends State<FileManagerTabPage> {
     }
   }
 
+  /// O número da janela (no construtor ainda não há `widget`).
+  int? _izideskIdDaJanela;
+
   int windowId() {
-    return widget.params["windowId"];
+    return _izideskIdDaJanela ?? widget.params["windowId"];
   }
 
   Future<bool> handleWindowCloseButton() async {

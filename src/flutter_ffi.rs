@@ -2798,6 +2798,33 @@ pub fn main_get_common(key: String) -> String {
                 crate::izidesk::reparar_servico();
                 return "ok".to_owned();
             }
+            // IZIDESK: a ID que o IZIDESK instalado gravou para as outras sessões (amostra
+            // repaginacao-v1, item 10): "id|sessão atendida|segundos desde a gravação|esta sessão",
+            // ou "" sem o arquivo.
+            if key == "izidesk-estacao-publica" {
+                let lido = std::env::var("ProgramData").ok().and_then(|base| {
+                    std::fs::read_to_string(
+                        std::path::Path::new(&base).join("IZIDESK").join("estacao.txt"),
+                    )
+                    .ok()
+                });
+                let Some(texto) = lido else {
+                    return "".to_owned();
+                };
+                let mut linhas = texto.lines();
+                let id = linhas.next().unwrap_or("").trim().to_owned();
+                let sessao = linhas.next().unwrap_or("").trim().to_owned();
+                let quando: u64 = linhas.next().unwrap_or("").trim().parse().unwrap_or(0);
+                let agora = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let esta = crate::platform::get_current_process_session_id().unwrap_or(0);
+                if id.len() != 9 || !id.chars().all(|c| c.is_ascii_digit()) {
+                    return "".to_owned();
+                }
+                return format!("{id}|{sessao}|{}|{esta}", agora.saturating_sub(quando));
+            }
         }
         // IZIDESK Operador: o acesso de uma Estação e quem está on-line, pedidos à Plataforma.
         #[cfg(windows)]

@@ -1,232 +1,238 @@
-use native_windows_gui as nwg;
-use nwg::NativeUi;
-use std::cell::RefCell;
+//! IZIDESK: a tela de abertura do programa portátil (amostra aprovada repaginacao-v1, item 1).
+//!
+//! Um cartão branco de cantos arredondados, com sombra suave, desenhado como imagem com
+//! transparência (janela em camadas do Windows): igual no Windows 10 e no 11. O cartão vem pronto
+//! (o brasão, o nome do programa e "Abrindo o …", desenhados a partir da amostra nas escalas de
+//! 100, 125, 150 e 200%, guardados em BGRA pré-multiplicado e comprimidos com brotli); o círculo
+//! que gira é desenhado aqui, por cima, no ciano do IZIDESK. Antes era a caixa cinza do motor com
+//! "Loading...", em inglês.
 
-const GIF_DATA: &[u8] = include_bytes!("./res/spin.gif");
-const LABEL_DATA: &[u8] = include_bytes!("./res/label.png");
-const GIF_SIZE: i32 = 32;
-const BG_COLOR: [u8; 3] = [90, 90, 120];
-const BORDER_COLOR: [u8; 3] = [40, 40, 40];
-const GIF_DELAY: u64 = 30;
+use std::io::{Cursor, Read};
+use std::mem::{size_of, zeroed};
+use std::ptr::{null, null_mut};
 
-#[derive(Default)]
-pub struct BasicApp {
-    window: nwg::Window,
+use winapi::shared::minwindef::{DWORD, FALSE};
+use winapi::shared::windef::{HWND, POINT, RECT, SIZE};
+use winapi::um::libloaderapi::GetModuleHandleW;
+use winapi::um::wingdi::{
+    CreateCompatibleDC, CreateDIBSection, GetDeviceCaps, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER,
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, LOGPIXELSX,
+};
+use winapi::um::winuser::{
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetDC, GetMessageW, LoadCursorW,
+    RegisterClassW, SetProcessDPIAware, SetTimer, ShowWindow, SystemParametersInfoW,
+    TranslateMessage, UpdateLayeredWindow, IDC_APPSTARTING, MSG, SPI_GETWORKAREA,
+    SW_SHOWNOACTIVATE, ULW_ALPHA, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
+};
 
-    border_image: nwg::ImageFrame,
-    bg_image: nwg::ImageFrame,
-    gif_image: nwg::ImageFrame,
-    label_image: nwg::ImageFrame,
+/// Os cartões prontos de cada programa, por escala.
+const CLIENTE: [(&[u8], f64); 4] = [
+    (include_bytes!("./res/abertura-cliente-100.br"), 1.0),
+    (include_bytes!("./res/abertura-cliente-125.br"), 1.25),
+    (include_bytes!("./res/abertura-cliente-150.br"), 1.5),
+    (include_bytes!("./res/abertura-cliente-200.br"), 2.0),
+];
+const OPERADOR: [(&[u8], f64); 4] = [
+    (include_bytes!("./res/abertura-operador-100.br"), 1.0),
+    (include_bytes!("./res/abertura-operador-125.br"), 1.25),
+    (include_bytes!("./res/abertura-operador-150.br"), 1.5),
+    (include_bytes!("./res/abertura-operador-200.br"), 2.0),
+];
 
-    border_layout: nwg::GridLayout,
-    bg_layout: nwg::GridLayout,
-    inner_layout: nwg::GridLayout,
+/// O cartão na escala 100%: 360 × 96, com a folga da sombra em volta (40 dos lados, 24 em cima,
+/// 56 embaixo).
+const LARGURA: f64 = 440.0;
+const ALTURA: f64 = 176.0;
+/// O círculo que gira, na escala 100%: o centro, o raio de fora e a espessura (o da amostra:
+/// 22 px, borda de 3 px, um quarto em ciano e o resto em ciano a 18%).
+const CENTRO_X: f64 = 366.0;
+const CENTRO_Y: f64 = 72.0;
+const RAIO: f64 = 11.0;
+const ESPESSURA: f64 = 3.0;
+const CIANO: [f64; 3] = [14.0, 116.0, 144.0]; // R, G, B
+const TRILHO: f64 = 0.18;
+/// Uma volta a cada 0,8 s (a amostra), a cada 30 ms.
+const INTERVALO_MS: u32 = 30;
+const PASSO: f64 = std::f64::consts::TAU * 0.030 / 0.8;
 
-    timer: nwg::AnimationTimer,
-    decoder: nwg::ImageDecoder,
-    gif_index: RefCell<usize>,
-    gif_images: RefCell<Vec<nwg::Bitmap>>,
+fn limita(v: f64) -> f64 {
+    v.clamp(0.0, 1.0)
 }
 
-impl BasicApp {
-    fn exit(&self) {
-        self.timer.stop();
-        nwg::stop_thread_dispatch();
-    }
-
-    fn load_gif(&self) -> Result<(), nwg::NwgError> {
-        let image_source = self.decoder.from_stream(GIF_DATA)?;
-        for frame_index in 0..image_source.frame_count() {
-            let image_data = image_source.frame(frame_index)?;
-            let image_data = self
-                .decoder
-                .resize_image(&image_data, [GIF_SIZE as u32, GIF_SIZE as u32])?;
-            let bmp = image_data.as_bitmap()?;
-            self.gif_images.borrow_mut().push(bmp);
-        }
-        Ok(())
-    }
-
-    fn update_gif(&self) -> Result<(), nwg::NwgError> {
-        let images = self.gif_images.borrow();
-        if images.len() == 0 {
-            return Err(nwg::NwgError::ImageDecoderError(
-                -1,
-                "no gif images".to_string(),
-            ));
-        }
-        let image_index = *self.gif_index.borrow() % images.len();
-        self.gif_image.set_bitmap(Some(&images[image_index]));
-        *self.gif_index.borrow_mut() = (image_index + 1) % images.len();
-        Ok(())
-    }
-
-    fn start_timer(&self) {
-        self.timer.start();
-    }
-}
-
-mod basic_app_ui {
-    use super::*;
-    use native_windows_gui::{self as nwg, Bitmap};
-    use nwg::{Event, GridLayoutItem};
-    use std::cell::RefCell;
-    use std::ops::Deref;
-    use std::rc::Rc;
-
-    pub struct BasicAppUi {
-        inner: Rc<BasicApp>,
-        default_handler: RefCell<Vec<nwg::EventHandler>>,
-    }
-
-    impl nwg::NativeUi<BasicAppUi> for BasicApp {
-        fn build_ui(mut data: BasicApp) -> Result<BasicAppUi, nwg::NwgError> {
-            data.decoder = nwg::ImageDecoder::new()?;
-            let col_cnt: i32 = 7;
-            let row_cnt: i32 = 3;
-            let border_width: i32 = 1;
-            let window_size = (
-                GIF_SIZE * col_cnt + 2 * border_width,
-                GIF_SIZE * row_cnt + 2 * border_width,
-            );
-
-            // Controls
-            nwg::Window::builder()
-                .flags(nwg::WindowFlags::POPUP | nwg::WindowFlags::VISIBLE)
-                .size(window_size)
-                .center(true)
-                .build(&mut data.window)?;
-
-            nwg::ImageFrame::builder()
-                .parent(&data.window)
-                .size(window_size)
-                .background_color(Some(BORDER_COLOR))
-                .build(&mut data.border_image)?;
-
-            nwg::ImageFrame::builder()
-                .parent(&data.border_image)
-                .size((row_cnt * GIF_SIZE, col_cnt * GIF_SIZE))
-                .background_color(Some(BG_COLOR))
-                .build(&mut data.bg_image)?;
-
-            nwg::ImageFrame::builder()
-                .parent(&data.bg_image)
-                .size((GIF_SIZE, GIF_SIZE))
-                .background_color(Some(BG_COLOR))
-                .build(&mut data.gif_image)?;
-
-            nwg::ImageFrame::builder()
-                .parent(&data.bg_image)
-                .background_color(Some(BG_COLOR))
-                .bitmap(Some(&Bitmap::from_bin(LABEL_DATA)?))
-                .build(&mut data.label_image)?;
-
-            nwg::AnimationTimer::builder()
-                .parent(&data.window)
-                .interval(std::time::Duration::from_millis(GIF_DELAY))
-                .build(&mut data.timer)?;
-
-            // Wrap-up
-            let ui = BasicAppUi {
-                inner: Rc::new(data),
-                default_handler: Default::default(),
-            };
-
-            // Layouts
-            nwg::GridLayout::builder()
-                .parent(&ui.window)
-                .spacing(0)
-                .margin([0, 0, 0, 0])
-                .max_column(Some(1))
-                .max_row(Some(1))
-                .child_item(GridLayoutItem::new(&ui.border_image, 0, 0, 1, 1))
-                .build(&ui.border_layout)?;
-
-            nwg::GridLayout::builder()
-                .parent(&ui.border_image)
-                .spacing(0)
-                .margin([
-                    border_width as _,
-                    border_width as _,
-                    border_width as _,
-                    border_width as _,
-                ])
-                .max_column(Some(1))
-                .max_row(Some(1))
-                .child_item(GridLayoutItem::new(&ui.bg_image, 0, 0, 1, 1))
-                .build(&ui.bg_layout)?;
-
-            nwg::GridLayout::builder()
-                .parent(&ui.bg_image)
-                .spacing(0)
-                .margin([0, 0, 0, 0])
-                .max_column(Some(col_cnt as _))
-                .max_row(Some(row_cnt as _))
-                .child_item(GridLayoutItem::new(&ui.gif_image, 2, 1, 1, 1))
-                .child_item(GridLayoutItem::new(&ui.label_image, 3, 1, 3, 1))
-                .build(&ui.inner_layout)?;
-
-            // Events
-            let evt_ui = Rc::downgrade(&ui.inner);
-            let handle_events = move |evt, _evt_data, _handle| {
-                if let Some(evt_ui) = evt_ui.upgrade().as_mut() {
-                    match evt {
-                        Event::OnWindowClose => {
-                            evt_ui.exit();
-                        }
-                        Event::OnTimerTick => {
-                            if let Err(e) = evt_ui.update_gif() {
-                                eprintln!("{:?}", e);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            };
-
-            ui.default_handler
-                .borrow_mut()
-                .push(nwg::full_bind_event_handler(
-                    &ui.window.handle,
-                    handle_events,
-                ));
-
-            return Ok(ui);
-        }
-    }
-
-    impl Drop for BasicAppUi {
-        /// To make sure that everything is freed without issues, the default handler must be unbound.
-        fn drop(&mut self) {
-            let mut handlers = self.default_handler.borrow_mut();
-            for handler in handlers.drain(0..) {
-                nwg::unbind_event_handler(&handler);
+/// Desenha o círculo na fase dada, por cima do cartão (que é branco ali): copia a área do
+/// original e pinta o anel com as bordas suavizadas.
+fn desenha_circulo(pixels: &mut [u8], original: &[u8], largura: i32, escala: f64, fase: f64) {
+    let cx = CENTRO_X * escala;
+    let cy = CENTRO_Y * escala;
+    let r = RAIO * escala;
+    let e = ESPESSURA * escala;
+    let x0 = (cx - r - 2.0).floor().max(0.0) as i32;
+    let x1 = (cx + r + 2.0).ceil() as i32;
+    let y0 = (cy - r - 2.0).floor().max(0.0) as i32;
+    let y1 = (cy + r + 2.0).ceil() as i32;
+    let quarto = std::f64::consts::FRAC_PI_2;
+    for y in y0..y1 {
+        for x in x0..x1.min(largura) {
+            let i = ((y * largura + x) * 4) as usize;
+            if i + 3 >= pixels.len() {
+                continue;
             }
-        }
-    }
-
-    impl Deref for BasicAppUi {
-        type Target = BasicApp;
-
-        fn deref(&self) -> &BasicApp {
-            &self.inner
+            pixels[i..i + 4].copy_from_slice(&original[i..i + 4]);
+            let dx = x as f64 + 0.5 - cx;
+            let dy = y as f64 + 0.5 - cy;
+            let d = (dx * dx + dy * dy).sqrt();
+            let anel = limita(0.5 + (r - d)) * limita(0.5 + (d - (r - e)));
+            if anel <= 0.0 {
+                continue;
+            }
+            // O arco ciano: um quarto da volta a partir da fase; as pontas suavizadas.
+            let mut rel = (dy.atan2(dx) - fase) % std::f64::consts::TAU;
+            if rel < 0.0 {
+                rel += std::f64::consts::TAU;
+            }
+            let arco = if rel <= quarto {
+                limita(0.5 + rel.min(quarto - rel) * d)
+            } else {
+                limita(0.5 - (rel - quarto).min(std::f64::consts::TAU - rel) * d)
+            };
+            let cobertura = anel * (TRILHO + (1.0 - TRILHO) * arco);
+            // Sobre o branco do cartão (BGRA, opaco).
+            let b = 255.0 + (CIANO[2] - 255.0) * cobertura;
+            let g = 255.0 + (CIANO[1] - 255.0) * cobertura;
+            let rr = 255.0 + (CIANO[0] - 255.0) * cobertura;
+            pixels[i] = b.round() as u8;
+            pixels[i + 1] = g.round() as u8;
+            pixels[i + 2] = rr.round() as u8;
+            pixels[i + 3] = 255;
         }
     }
 }
 
-fn ui() -> Result<(), nwg::NwgError> {
-    nwg::init()?;
-    let app = BasicApp::build_ui(Default::default())?;
-    app.load_gif()?;
-    app.start_timer();
-    nwg::dispatch_thread_events();
-    Ok(())
+fn abre(operador: bool) {
+    unsafe {
+        // A escala da tela: o cartão desenhado mais perto dela (nítido, sem esticar).
+        SetProcessDPIAware();
+        let tela = GetDC(null_mut());
+        let dpi = GetDeviceCaps(tela, LOGPIXELSX).max(96) as f64 / 96.0;
+        let tabela = if operador { &OPERADOR } else { &CLIENTE };
+        let (dados, escala) = if dpi < 1.125 {
+            tabela[0]
+        } else if dpi < 1.375 {
+            tabela[1]
+        } else if dpi < 1.75 {
+            tabela[2]
+        } else {
+            tabela[3]
+        };
+        let largura = (LARGURA * escala).round() as i32;
+        let altura = (ALTURA * escala).round() as i32;
+        let mut original = Vec::new();
+        if brotli::Decompressor::new(Cursor::new(dados), 4096)
+            .read_to_end(&mut original)
+            .is_err()
+            || original.len() != (largura * altura * 4) as usize
+        {
+            eprintln!("abertura: cartão inválido");
+            return;
+        }
+
+        let classe: Vec<u16> = "IZIDESK_ABERTURA\0".encode_utf16().collect();
+        let titulo: Vec<u16> = "IZIDESK\0".encode_utf16().collect();
+        let instancia = GetModuleHandleW(null());
+        let mut wc: WNDCLASSW = zeroed();
+        wc.lpfnWndProc = Some(DefWindowProcW);
+        wc.hInstance = instancia;
+        wc.hCursor = LoadCursorW(null_mut(), IDC_APPSTARTING);
+        wc.lpszClassName = classe.as_ptr();
+        RegisterClassW(&wc);
+
+        // No meio da área de trabalho do monitor principal.
+        let mut area: RECT = zeroed();
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut area as *mut RECT as *mut _, 0);
+        let x = area.left + ((area.right - area.left) - largura) / 2;
+        let y = area.top + ((area.bottom - area.top) - altura) / 2;
+        let janela: HWND = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+            classe.as_ptr(),
+            titulo.as_ptr(),
+            WS_POPUP,
+            x,
+            y,
+            largura,
+            altura,
+            null_mut(),
+            null_mut(),
+            instancia,
+            null_mut(),
+        );
+        if janela.is_null() {
+            return;
+        }
+
+        let memoria = CreateCompatibleDC(tela);
+        let mut info: BITMAPINFO = zeroed();
+        info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as DWORD;
+        info.bmiHeader.biWidth = largura;
+        info.bmiHeader.biHeight = -altura; // de cima para baixo
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB;
+        let mut bits = null_mut();
+        let imagem = CreateDIBSection(memoria, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        if imagem.is_null() || bits.is_null() {
+            return;
+        }
+        SelectObject(memoria, imagem as _);
+        let pixels = std::slice::from_raw_parts_mut(bits as *mut u8, original.len());
+        pixels.copy_from_slice(&original);
+
+        let mut fase = -std::f64::consts::FRAC_PI_2 - std::f64::consts::FRAC_PI_4;
+        let mut atualiza = |fase: f64| {
+            desenha_circulo(pixels, &original, largura, escala, fase);
+            let mut mistura = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER,
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: AC_SRC_ALPHA,
+            };
+            let mut tamanho = SIZE {
+                cx: largura,
+                cy: altura,
+            };
+            let mut origem = POINT { x: 0, y: 0 };
+            let mut posicao = POINT { x, y };
+            UpdateLayeredWindow(
+                janela,
+                tela,
+                &mut posicao,
+                &mut tamanho,
+                memoria,
+                &mut origem,
+                0,
+                &mut mistura,
+                ULW_ALPHA,
+            );
+        };
+        atualiza(fase);
+        ShowWindow(janela, SW_SHOWNOACTIVATE);
+        SetTimer(janela, 1, INTERVALO_MS, None);
+
+        // A janela fica até o programa abrir: o processo do empacotador termina e a leva junto.
+        let mut msg: MSG = zeroed();
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > FALSE {
+            if msg.message == WM_TIMER && msg.hwnd == janela {
+                fase += PASSO;
+                atualiza(fase);
+                continue;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
 }
 
-pub fn setup() {
-    std::thread::spawn(move || {
-        if let Err(e) = ui() {
-            eprintln!("{:?}", e);
-        }
-    });
+/// Abre a tela de abertura numa linha de execução própria. [operador]: a do IZIDESK Operador.
+pub fn setup(operador: bool) {
+    std::thread::spawn(move || abre(operador));
 }

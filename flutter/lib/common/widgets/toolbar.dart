@@ -477,7 +477,9 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
     );
   }
   // osPassword
-  if (isDefaultConn && perms['keyboard'] != false) {
+  // IZIDESK Operador: sem a Senha do Sistema (amostra aprovada repaginacao-v1, item 5). Ela
+  // guardava a senha do Windows da Estação neste computador; o acesso é todo pela Plataforma.
+  if (isDefaultConn && perms['keyboard'] != false && !izideskOperador) {
     v.add(
       TTextMenu(
         child: Row(children: [

@@ -23,6 +23,21 @@ import 'package:flutter_hbb/web/dummy.dart'
 import '../../consts.dart';
 import '../../desktop/widgets/material_mod_popup_menu.dart' as mod_menu;
 import '../../common.dart';
+import '../../common/izidesk_operador_visual.dart'
+    show
+        izideskOperador,
+        IzCores,
+        izTexto,
+        izIcone,
+        izBotao,
+        IzTipoDeBotao,
+        IzSobre,
+        izQuadroDoIcone,
+        izideskNomeDaEstacao,
+        izideskMostraConectando,
+        izideskMostraDialogo,
+        IzBotaoDoDialogo,
+        IzCampo;
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../widgets/popup_menu.dart';
@@ -106,8 +121,16 @@ class _FileManagerPageState extends State<FileManagerPage>
         connToken: widget.connToken,
         forceRelay: widget.forceRelay);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _ffi.dialogManager
-          .showLoading(translate('Connecting...'), onCancel: closeConnection);
+      // IZIDESK Operador: "Conectando à X" no cartão (amostra repaginacao-v1).
+      if (izideskOperador) {
+        izideskMostraConectando(_ffi.dialogManager, widget.id, aoCancelar: () {
+          _ffi.dialogManager.dismissAll();
+          closeConnection(id: widget.id);
+        });
+      } else {
+        _ffi.dialogManager
+            .showLoading(translate('Connecting...'), onCancel: closeConnection);
+      }
     });
     Get.put<FFI>(_ffi, tag: 'ft_${widget.id}');
     WakelockManager.enable(_uniqueKey);
@@ -163,6 +186,42 @@ class _FileManagerPageState extends State<FileManagerPage>
   @override
   Widget build(BuildContext context) {
     super.build(context);
+    // IZIDESK Operador: os dois lados lado a lado e a fila embaixo (amostra repaginacao-v1, item 8).
+    if (izideskOperador) {
+      final c = IzCores.of(context);
+      return Overlay(key: _overlayKeyState.key, initialEntries: [
+        OverlayEntry(builder: (_) {
+          return willPopScope(Scaffold(
+            backgroundColor: c.chao,
+            body: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                children: [
+                  Expanded(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (!isWeb) ...[
+                          Expanded(
+                              child: dropArea(FileManagerView(
+                                  model.localController, _ffi, _mouseFocusScope))),
+                          const SizedBox(width: 12),
+                        ],
+                        Expanded(
+                            child: dropArea(FileManagerView(
+                                model.remoteController, _ffi, _mouseFocusScope))),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  _izFila(c),
+                ],
+              ),
+            ),
+          ));
+        })
+      ]);
+    }
     return Overlay(key: _overlayKeyState.key, initialEntries: [
       OverlayEntry(builder: (_) {
         return willPopScope(Scaffold(
@@ -402,6 +461,130 @@ class _FileManagerPageState extends State<FileManagerPage>
     );
   }
 
+  /// IZIDESK Operador: a fila embaixo dos dois lados: o arquivo, para onde vai, o andamento e a
+  /// velocidade; retomar (se parou) e cancelar.
+  Widget _izFila(IzCores c) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+      decoration: BoxDecoration(
+        color: c.surf,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: c.linha, width: 1),
+      ),
+      child: Obx(() {
+        final jobs = jobController.jobTable;
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('FILA', style: izTexto(10.5, c.apagado, w: FontWeight.w700, ls: 0.84)),
+            const SizedBox(height: 6),
+            if (jobs.isEmpty)
+              SizedBox(
+                height: 28,
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                      'Nenhuma transferência agora. Escolha os arquivos e clique em Enviar ou Receber.',
+                      style: izTexto(12.4, c.apagado)),
+                ),
+              )
+            else
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 112),
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: jobs.length,
+                  itemBuilder: (context, i) => _izLinhaDaFila(c, jobs[i], i),
+                ),
+              ),
+          ],
+        );
+      }),
+    );
+  }
+
+  Widget _izLinhaDaFila(IzCores c, JobProgress item, int index) {
+    final emCurso = item.type == JobType.transfer && item.state == JobState.inProgress;
+    final apagando = item.type == JobType.deleteDir || item.type == JobType.deleteFile;
+    final estado = emCurso
+        ? '${item.percentText}${item.recvJobRes ? ' · ${readableFileSize(item.speed)}/s' : ''}'
+        : item.getStatus();
+    Widget botao(String icone, String dica, VoidCallback aoTocar) => Tooltip(
+          message: dica,
+          child: IzSobre(
+            aoTocar: aoTocar,
+            builder: (sobre) => Container(
+              width: 24,
+              height: 24,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: sobre ? c.surf3 : Colors.transparent,
+                borderRadius: BorderRadius.circular(7),
+              ),
+              child: izIcone(icone, 13, c.apagado),
+            ),
+          ),
+        );
+    return SizedBox(
+      height: 28,
+      child: Row(
+        children: [
+          izIcone(apagando ? 'remover' : (item.isRemoteToLocal ? 'setaVoltar' : 'setaEnviar'),
+              14, c.ciano),
+          const SizedBox(width: 7),
+          Expanded(
+            child: Tooltip(
+              message: item.jobName,
+              waitDuration: const Duration(milliseconds: 500),
+              child: Text.rich(
+                TextSpan(children: [
+                  TextSpan(text: item.jobName, style: izTexto(12.4, c.texto)),
+                  if (item.to.isNotEmpty)
+                    TextSpan(text: '  → ${item.to}', style: izTexto(11, c.apagado)),
+                ]),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          SizedBox(
+            width: 170,
+            child: emCurso
+                ? ClipRRect(
+                    borderRadius: BorderRadius.circular(3),
+                    child: LinearProgressIndicator(
+                      value: item.percent,
+                      minHeight: 6,
+                      backgroundColor: c.surf3,
+                      valueColor: AlwaysStoppedAnimation<Color>(c.ciano),
+                    ),
+                  )
+                : null,
+          ),
+          const SizedBox(width: 12),
+          SizedBox(
+            width: 150,
+            child: Text(estado,
+                textAlign: TextAlign.right,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: izTexto(12.4, c.texto2)),
+          ),
+          const SizedBox(width: 6),
+          if (item.state == JobState.paused)
+            botao('recarregar', translate('Resume'), () => jobController.resumeJob(item.id)),
+          botao('fechar', 'Cancelar', () {
+            jobController.jobTable.removeAt(index);
+            jobController.cancelJob(item.id);
+          }),
+        ],
+      ),
+    );
+  }
+
   void handleDragDone(DropDoneDetails details, bool isLocal) {
     if (isLocal) {
       // ignore local
@@ -479,6 +662,7 @@ class _FileManagerViewState extends State<FileManagerView> {
   @override
   Widget build(BuildContext context) {
     _handleColumnPorportions();
+    if (izideskOperador) return _izLado(context);
     return Container(
       margin: const EdgeInsets.all(16.0),
       padding: const EdgeInsets.all(8.0),
@@ -512,6 +696,328 @@ class _FileManagerViewState extends State<FileManagerView> {
           ),
         ],
       ),
+    );
+  }
+
+  // ---------------------------------------------------------------- IZIDESK Operador
+  // Um lado da Transferência de arquivos (amostra aprovada repaginacao-v1, item 8): o título
+  // (Este computador ou a Estação), as ferramentas, a lista e o rodapé com Enviar ou Receber.
+
+  Widget _izLado(BuildContext context) {
+    final c = IzCores.of(context);
+    final titulo = isLocal ? 'Este computador' : izideskNomeDaEstacao(_ffi.id);
+    return Container(
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: c.surf,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: c.linha, width: 1),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            height: 42,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            decoration: BoxDecoration(
+              border: Border(bottom: BorderSide(color: c.linha, width: 1)),
+            ),
+            child: Row(
+              children: [
+                izQuadroDoIcone(c, isLocal ? 'monitor' : 'servidor', tamanho: 26),
+                const SizedBox(width: 9),
+                Expanded(
+                  child: Text(titulo,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: izTexto(13.4, c.texto, w: FontWeight.w800)),
+                ),
+              ],
+            ),
+          ),
+          _izFerramentas(c),
+          Expanded(
+            child: MouseRegion(
+              onEnter: (evt) {
+                widget._mouseFocusScope.value =
+                    isLocal ? MouseFocusScope.local : MouseFocusScope.remote;
+                _keyboardNode.requestFocus();
+              },
+              onExit: (evt) => widget._mouseFocusScope.value = MouseFocusScope.none,
+              child: Focus(
+                canRequestFocus: false,
+                skipTraversal: true,
+                onKeyEvent: _onFileListKeyEvent,
+                child: _buildFileList(context, _fileListScrollController),
+              ),
+            ),
+          ),
+          _izRodape(c),
+        ],
+      ),
+    );
+  }
+
+  Widget _izFerramenta(IzCores c, String icone, String dica, VoidCallback? aoTocar) {
+    return Tooltip(
+      message: dica,
+      child: Opacity(
+        opacity: aoTocar == null ? 0.45 : 1,
+        child: IzSobre(
+          aoTocar: aoTocar,
+          builder: (sobre) => Container(
+            width: 28,
+            height: 28,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: sobre && aoTocar != null ? c.surf3 : Colors.transparent,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: izIcone(icone, 15, c.texto2),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _izFerramentas(IzCores c) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: c.linha, width: 1)),
+      ),
+      child: Row(
+        children: [
+          _izFerramenta(c, 'setaVoltar', translate('Back'), () {
+            selectedItems.clear();
+            controller.goBack();
+          }),
+          _izFerramenta(c, 'setaSubir', translate('Parent directory'), () {
+            selectedItems.clear();
+            controller.goToParentDirectory();
+          }),
+          _izFerramenta(c, 'recarregar', translate('Refresh File'), () => controller.refresh()),
+          const SizedBox(width: 4),
+          Expanded(
+            child: Container(
+              height: 30,
+              decoration: BoxDecoration(
+                color: c.surf2,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: c.linha, width: 1),
+              ),
+              child: GestureDetector(
+                onTap: () {
+                  _locationStatus.value = _locationStatus.value == LocationStatus.bread
+                      ? LocationStatus.pathLocation
+                      : LocationStatus.bread;
+                  Future.delayed(Duration.zero, () {
+                    if (_locationStatus.value == LocationStatus.pathLocation) {
+                      _locationNode.requestFocus();
+                    }
+                  });
+                },
+                child: IconTheme.merge(
+                  data: IconThemeData(color: c.apagado, size: 16),
+                  child: DefaultTextStyle.merge(
+                    style: izTexto(12.2, c.texto2),
+                    child: Obx(() => Row(
+                          children: [
+                            Expanded(
+                                child: _locationStatus.value == LocationStatus.bread
+                                    ? buildBread()
+                                    : buildPathLocation()),
+                          ],
+                        )),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 4),
+          Obx(() {
+            switch (_locationStatus.value) {
+              case LocationStatus.bread:
+                return _izFerramenta(c, 'buscar', translate('Search'), () {
+                  _locationStatus.value = LocationStatus.fileSearchBar;
+                  Future.delayed(Duration.zero, () => _locationNode.requestFocus());
+                });
+              case LocationStatus.pathLocation:
+                return _izFerramenta(c, 'fechar', translate('Clear'), null);
+              case LocationStatus.fileSearchBar:
+                return _izFerramenta(c, 'fechar', translate('Clear'), () {
+                  onSearchText("", isLocal);
+                  _locationStatus.value = LocationStatus.bread;
+                });
+            }
+          }),
+          _izFerramenta(c, 'pastaNova', 'Nova pasta', _izNovaPasta),
+          Obx(() => _izFerramenta(
+                c,
+                'remover',
+                'Apagar',
+                SelectedItems.valid(selectedItems.items)
+                    ? () async {
+                        await (controller.removeAction(selectedItems));
+                        selectedItems.clear();
+                      }
+                    : null,
+              )),
+          _izMais(c),
+        ],
+      ),
+    );
+  }
+
+  /// "Mais": mostrar os arquivos ocultos, selecionar tudo, desmarcar tudo e a pasta inicial.
+  Widget _izMais(IzCores c) {
+    var posicao = RelativeRect.fill;
+    final List<MenuEntryBase<String>> itens = [
+      MenuEntrySwitch<String>(
+        switchType: SwitchType.scheckbox,
+        text: translate("Show Hidden Files"),
+        getter: () async => controller.options.value.showHidden,
+        setter: (bool v) async => controller.toggleShowHidden(),
+        padding: kDesktopMenuPadding,
+        dismissOnClicked: true,
+      ),
+      MenuEntryButton(
+          childBuilder: (style) => Text(translate("Select All"), style: style),
+          proc: () =>
+              setState(() => selectedItems.selectAll(controller.directory.value.entries)),
+          padding: kDesktopMenuPadding,
+          dismissOnClicked: true),
+      MenuEntryButton(
+          childBuilder: (style) => Text(translate("Unselect All"), style: style),
+          proc: () => selectedItems.clear(),
+          padding: kDesktopMenuPadding,
+          dismissOnClicked: true),
+      MenuEntryButton(
+          childBuilder: (style) => Text('Pasta inicial', style: style),
+          proc: () => controller.goToHomeDirectory(),
+          padding: kDesktopMenuPadding,
+          dismissOnClicked: true),
+    ];
+    return Listener(
+      onPointerDown: (e) {
+        posicao = RelativeRect.fromLTRB(e.position.dx, e.position.dy, e.position.dx, e.position.dy);
+      },
+      child: _izFerramenta(
+        c,
+        'reticencias',
+        translate('More'),
+        () => mod_menu.showMenu(
+          context: context,
+          position: posicao,
+          items: itens
+              .map((e) => e.build(
+                    context,
+                    MenuConfig(
+                        commonColor: CustomPopupMenuTheme.commonColor,
+                        height: CustomPopupMenuTheme.height,
+                        dividerHeight: CustomPopupMenuTheme.dividerHeight),
+                  ))
+              .expand((i) => i)
+              .toList(),
+          elevation: 8,
+        ),
+      ),
+    );
+  }
+
+  Widget _izRodape(IzCores c) {
+    return Obx(() {
+      final itens = selectedItems.items;
+      final n = itens.length;
+      var total = 0;
+      for (final e in itens) {
+        if (e.isFile) total += e.size;
+      }
+      final quantos = controller.directory.value.entries.length;
+      final texto = n > 0
+          ? '$n ${n == 1 ? 'selecionado' : 'selecionados'}'
+              '${total > 0 ? ' · ${readableFileSize(total.toDouble())}' : ''}'
+          : '$quantos ${quantos == 1 ? 'item' : 'itens'}';
+      final pode = SelectedItems.valid(itens);
+      void passa() {
+        final otherSideData = controller.getOtherSideDirectoryData();
+        controller.sendFiles(selectedItems, otherSideData);
+        selectedItems.clear();
+      }
+
+      return Container(
+        padding: const EdgeInsets.fromLTRB(12, 8, 10, 8),
+        decoration: BoxDecoration(
+          border: Border(top: BorderSide(color: c.linha, width: 1)),
+        ),
+        child: Row(
+          children: [
+            Expanded(child: Text(texto, style: izTexto(12, c.apagado))),
+            izBotao(c, isLocal ? 'Enviar' : 'Receber',
+                aoTocar: pode ? passa : null,
+                tipo: pode ? IzTipoDeBotao.principal : IzTipoDeBotao.secundario,
+                icone: isLocal ? 'setaEnviar' : 'setaVoltar',
+                altura: 32),
+          ],
+        ),
+      );
+    });
+  }
+
+  /// "Nova pasta" (amostra repaginacao-v1, item 8).
+  void _izNovaPasta() {
+    final nome = TextEditingController();
+    String? erro;
+    StateSetter? redesenha;
+    nome.addListener(() {
+      if (erro != null) redesenha?.call(() => erro = null);
+    });
+    final onde = isLocal ? 'neste computador' : 'na ${izideskNomeDaEstacao(_ffi.id)}';
+    izideskMostraDialogo(
+      _ffi.dialogManager,
+      icone: 'pastaNova',
+      titulo: 'Nova pasta',
+      texto: 'Em ${controller.directory.value.path}, $onde.',
+      extra: (setState) {
+        redesenha = setState;
+        return Builder(builder: (context) {
+          final c = IzCores.of(context);
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const SizedBox(height: 12),
+              Text('Nome da pasta', style: izTexto(12, c.texto2, w: FontWeight.w700)),
+              IzCampo(controller: nome, dica: 'Nome da pasta'),
+              if (erro != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(erro!, style: izTexto(12, c.ruim, w: FontWeight.w600)),
+                ),
+            ],
+          );
+        });
+      },
+      botoes: (fecha) {
+        void cria() {
+          final texto = nome.value.text.trim();
+          if (texto.isEmpty) return;
+          if (!PathUtil.validName(texto, controller.options.value.isWindows)) {
+            redesenha?.call(() => erro = 'Esse nome de pasta não vale nesse computador.');
+            return;
+          }
+          controller.createDir(PathUtil.join(
+            controller.directory.value.path,
+            texto,
+            controller.options.value.isWindows,
+          ));
+          fecha();
+        }
+
+        return [
+          IzBotaoDoDialogo('Cancelar', fecha),
+          IzBotaoDoDialogo('Criar', cria, tipo: IzTipoDeBotao.principal),
+        ];
+      },
     );
   }
 
@@ -1082,6 +1588,10 @@ class _FileManagerViewState extends State<FileManagerView> {
     final fd = controller.directory.value;
     final entries = fd.entries;
     Rx<Entry?> rightClickEntry = Rx(null);
+    // IZIDESK Operador: as linhas da amostra repaginacao-v1 (linha fina, selecionada em ciano
+    // claro, pasta em ciano).
+    final operador = izideskOperador;
+    final c = IzCores.of(context);
 
     return ListSearchActionListener(
       node: _keyboardNode,
@@ -1191,9 +1701,18 @@ class _FileManagerViewState extends State<FileManagerView> {
           }
 
           return Padding(
-            padding: EdgeInsets.symmetric(vertical: 1),
+            padding: EdgeInsets.symmetric(vertical: operador ? 0 : 1),
             child: Obx(() => Container(
-                decoration: BoxDecoration(
+                decoration: operador
+                    ? BoxDecoration(
+                        color: selectedItems.items.contains(entry)
+                            ? c.cianoSuave
+                            : Colors.transparent,
+                        border: rightClickEntry.value == entry
+                            ? Border.all(color: c.ciano, width: 1.0)
+                            : Border(bottom: BorderSide(color: c.linha, width: 1)),
+                      )
+                    : BoxDecoration(
                   color: selectedItems.items.contains(entry)
                       ? MyTheme.button
                       : Theme.of(context).cardColor,
@@ -1233,7 +1752,20 @@ class _FileManagerViewState extends State<FileManagerView> {
                                                         .color
                                                         ?.withOpacity(0.7))
                                                 .paddingAll(4)
-                                            : SvgPicture.asset(
+                                            : operador
+                                                ? Padding(
+                                                    padding: const EdgeInsets.only(
+                                                        left: 10, right: 8),
+                                                    child: izIcone(
+                                                        entry.isFile
+                                                            ? 'arquivo'
+                                                            : 'pastaFechada',
+                                                        15,
+                                                        entry.isFile
+                                                            ? c.apagado
+                                                            : c.ciano),
+                                                  )
+                                                : SvgPicture.asset(
                                                 entry.isFile
                                                     ? "assets/file.svg"
                                                     : "assets/folder.svg",
@@ -1244,7 +1776,9 @@ class _FileManagerViewState extends State<FileManagerView> {
                                               ),
                                         Expanded(
                                             child: Text(entry.name.nonBreaking,
-                                                style: TextStyle(
+                                                style: operador
+                                                    ? izTexto(12.4, c.texto)
+                                                    : TextStyle(
                                                     color: selectedItems.items
                                                             .contains(entry)
                                                         ? Colors.white
@@ -1271,7 +1805,9 @@ class _FileManagerViewState extends State<FileManagerView> {
                                       child: Text(
                                         lastModifiedStr,
                                         overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
+                                        style: operador
+                                            ? izTexto(12.4, c.texto2)
+                                            : TextStyle(
                                           fontSize: 12,
                                           color: selectedItems.items
                                                   .contains(entry)
@@ -1298,13 +1834,17 @@ class _FileManagerViewState extends State<FileManagerView> {
                                   child: Text(
                                     sizeStr,
                                     overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
+                                    textAlign:
+                                        operador ? TextAlign.right : TextAlign.start,
+                                    style: operador
+                                        ? izTexto(12.4, c.texto2)
+                                        : TextStyle(
                                         fontSize: 10,
                                         color:
                                             selectedItems.items.contains(entry)
                                                 ? Colors.white70
                                                 : MyTheme.darkGray),
-                                  ),
+                                  ).paddingOnly(right: operador ? 12 : 0),
                                 ),
                                 onTap: onTap,
                                 onSecondaryTap: onSecondaryTap,
@@ -1531,9 +2071,17 @@ class _FileManagerViewState extends State<FileManagerView> {
 
   Widget _buildFileBrowserHeader(BuildContext context) {
     final padding = EdgeInsets.all(1.0);
-    return SizedBox(
+    // IZIDESK Operador: o cabeçalho da lista em letras pequenas, sobre o fundo claro.
+    final c = IzCores.of(context);
+    return Container(
       key: _globalHeaderKey,
       height: kDesktopFileTransferHeaderHeight,
+      decoration: izideskOperador
+          ? BoxDecoration(
+              color: c.surf2,
+              border: Border(bottom: BorderSide(color: c.linha, width: 1)),
+            )
+          : null,
       child: Row(
         children: [
           Obx(
@@ -1564,8 +2112,12 @@ class _FileManagerViewState extends State<FileManagerView> {
   }
 
   Widget headerItemFunc(double? width, SortBy sortBy, String name) {
-    final headerTextStyle =
-        Theme.of(context).dataTableTheme.headingTextStyle ?? TextStyle();
+    final operador = izideskOperador;
+    final c = IzCores.of(context);
+    final headerTextStyle = operador
+        ? izTexto(10.5, c.apagado, w: FontWeight.w700, ls: 0.74)
+        : Theme.of(context).dataTableTheme.headingTextStyle ?? TextStyle();
+    if (operador) name = name.toUpperCase();
     return ObxValue<Rx<bool?>>(
         (ascending) => InkWell(
               onTap: () {

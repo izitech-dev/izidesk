@@ -1,6 +1,8 @@
 import 'package:dash_chat_2/dash_chat_2.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/izidesk_operador_visual.dart'
+    show izideskOperador, IzCores, IzSobre, izIcone, izTexto, izideskNomeDaEstacao;
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
@@ -93,6 +95,10 @@ class ChatPage extends StatelessWidget implements PageShape {
                                 (e) => e.id == chatModel.currentKey.connId)
                             ?.disconnected ==
                         true;
+            // IZIDESK Operador: a conversa da amostra repaginacao-v1, item 7.
+            if (izideskOperador && type == null) {
+              return _izConversa(context, chatModel, readOnly);
+            }
             return Stack(
               children: [
                 LayoutBuilder(builder: (context, constraints) {
@@ -175,6 +181,105 @@ class ChatPage extends StatelessWidget implements PageShape {
           },
         ),
       ),
+    );
+  }
+
+  /// IZIDESK Operador: as mensagens da pessoa à esquerda (caixa clara) e as suas à direita (em
+  /// ciano), com "quem · hora" em cima; o campo e o botão de enviar do Operador.
+  Widget _izConversa(BuildContext context, ChatModel chatModel, bool readOnly) {
+    final c = IzCores.of(context);
+    String hora(DateTime t) => '${t.hour}:${t.minute.toString().padLeft(2, '0')}';
+    OutlineInputBorder borda(Color cor, double largura) => OutlineInputBorder(
+          borderRadius: BorderRadius.circular(10),
+          borderSide: BorderSide(color: cor, width: largura),
+        );
+    return Container(
+      color: c.surf2,
+      child: LayoutBuilder(builder: (context, constraints) {
+        final chat = DashChat(
+          onSend: chatModel.send,
+          currentUser: chatModel.me,
+          messages: chatModel.messages[chatModel.currentKey]?.chatMessages ?? [],
+          readOnly: readOnly,
+          inputOptions: InputOptions(
+            focusNode: chatModel.inputNode,
+            textController: chatModel.textController,
+            inputTextStyle: izTexto(13, c.texto),
+            inputToolbarStyle: BoxDecoration(
+              color: c.surf,
+              border: Border(top: BorderSide(color: c.linha, width: 1)),
+            ),
+            inputToolbarMargin: EdgeInsets.zero,
+            inputToolbarPadding: const EdgeInsets.all(10),
+            inputDecoration: InputDecoration(
+              isDense: true,
+              hintText: 'Escreva uma mensagem',
+              hintStyle: izTexto(13, c.apagado),
+              filled: true,
+              fillColor: c.surf,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+              border: borda(c.linha2, 1),
+              enabledBorder: borda(c.linha2, 1),
+              focusedBorder: borda(c.ciano, 1.5),
+            ),
+            sendButtonBuilder: (send) => Padding(
+              padding: const EdgeInsets.only(left: 8),
+              child: IzSobre(
+                aoTocar: send,
+                builder: (sobre) => Container(
+                  width: 38,
+                  height: 38,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: sobre ? c.ciano.withOpacity(0.88) : c.ciano,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: izIcone('enviarMsg', 16, c.cianoTinta),
+                ),
+              ),
+            ),
+          ),
+          messageOptions: MessageOptions(
+            showOtherUsersAvatar: false,
+            showOtherUsersName: false,
+            showTime: false,
+            maxWidth: constraints.maxWidth * 0.8,
+            messagePadding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+            top: (message, previous, next) {
+              final minha = message.user.id.isBlank!;
+              final quem = minha
+                  ? 'Você'
+                  : (message.user.firstName?.isNotEmpty == true
+                      ? message.user.firstName!
+                      : izideskNomeDaEstacao(chatModel.currentKey.peerId));
+              return Padding(
+                padding: const EdgeInsets.fromLTRB(2, 6, 2, 3),
+                child: Text('$quem · ${hora(message.createdAt)}',
+                    style: izTexto(11, c.apagado, w: FontWeight.w600)),
+              );
+            },
+            messageTextBuilder: (message, _, __) {
+              final minha = message.user.id.isBlank!;
+              return Text(message.text,
+                  style: izTexto(13, minha ? c.cianoTinta : c.texto, lh: 18));
+            },
+            messageDecorationBuilder: (message, previous, next) {
+              final minha = message.user.id.isBlank!;
+              return BoxDecoration(
+                color: minha ? c.ciano : c.surf,
+                border: minha ? null : Border.all(color: c.linha, width: 1),
+                borderRadius: BorderRadius.only(
+                  topLeft: const Radius.circular(12),
+                  topRight: const Radius.circular(12),
+                  bottomLeft: Radius.circular(minha ? 12 : 4),
+                  bottomRight: Radius.circular(minha ? 4 : 12),
+                ),
+              );
+            },
+          ),
+        ).workaroundFreezeLinuxMint();
+        return SelectionArea(child: chat);
+      }),
     );
   }
 }

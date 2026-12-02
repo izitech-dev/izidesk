@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'package:bot_toast/bot_toast.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common/izidesk_operador_visual.dart'
+    show izideskOperador, izideskNomeDaEstacao, izideskPergunta;
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/widgets/setting_widgets.dart';
 import 'package:flutter_hbb/consts.dart';
@@ -1414,6 +1416,17 @@ void showWaitAcceptDialog(SessionID sessionId, String type, String title,
 
 void showRestartRemoteDevice(PeerInfo pi, String id, SessionID sessionId,
     OverlayDialogManager dialogManager) async {
+  // IZIDESK Operador: a pergunta em vermelho, como Encerrar (amostra repaginacao-v1, item 6).
+  if (izideskOperador) {
+    final nome = izideskNomeDaEstacao(id);
+    final sim = await izideskPergunta(
+      titulo: 'Reiniciar dispositivo remoto',
+      texto: 'A $nome reinicia agora. Quem estiver usando o computador perde o que não salvou.',
+      confirmar: 'Reiniciar',
+    );
+    if (sim) bind.sessionRestartRemoteDevice(sessionId: sessionId);
+    return;
+  }
   final res = await dialogManager
       .show<bool>((setState, close, context) => CustomAlertDialog(
             title: Row(children: [

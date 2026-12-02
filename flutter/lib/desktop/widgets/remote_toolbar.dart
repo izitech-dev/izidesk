@@ -205,7 +205,8 @@ class _IzAparencia {
   final Color fundo;
   const _IzAparencia(this.icone, this.fundo);
 
-  static _IzAparencia de(BuildContext context, String nome, Color cor, bool sobre) {
+  static _IzAparencia de(BuildContext context, String nome, Color cor, bool sobre,
+      {bool aberto = false}) {
     final c = IzCores.of(context);
     final vermelho =
         cor == _ToolbarTheme.redColor || cor == _ToolbarTheme.hoverRedColor;
@@ -225,6 +226,10 @@ class _IzAparencia {
       // Ligado: a barra fixada, a chamada de voz em curso, as ações do Android abertas.
       tinta = c.ciano;
       fundo = c.cianoSuave;
+    } else if (aberto) {
+      // O menu deste botão está aberto (amostra repaginacao-v1, item 5).
+      tinta = c.ciano;
+      fundo = c.cianoSuave;
     } else {
       tinta = sobre ? c.texto : c.texto2;
       fundo = sobre ? c.surf3 : Colors.transparent;
@@ -239,6 +244,77 @@ Color _izCorCheia(BuildContext context, Color cor) {
   if (cor == _ToolbarTheme.blueColor) return const Color(0xFF0E7490);
   if (cor == _ToolbarTheme.hoverBlueColor) return const Color(0xFF0B5F76);
   return cor;
+}
+
+/// Os itens dos menus da barra no Operador: altura 30, cantos de 8, fundo ao passar o mouse,
+/// apagados quando não valem agora.
+ButtonStyle _izEstiloDoItem(BuildContext context) {
+  final c = IzCores.of(context);
+  return ButtonStyle(
+    minimumSize: const MaterialStatePropertyAll(Size(0, 30)),
+    padding: const MaterialStatePropertyAll(EdgeInsets.symmetric(horizontal: 10)),
+    shape: MaterialStatePropertyAll(
+        RoundedRectangleBorder(borderRadius: BorderRadius.circular(8))),
+    backgroundColor: MaterialStateProperty.resolveWith((s) =>
+        (s.contains(MaterialState.hovered) || s.contains(MaterialState.focused)) &&
+                !s.contains(MaterialState.disabled)
+            ? c.surf3
+            : Colors.transparent),
+    overlayColor: const MaterialStatePropertyAll(Colors.transparent),
+    foregroundColor: MaterialStateProperty.resolveWith((s) =>
+        s.contains(MaterialState.disabled) ? c.apagado.withOpacity(0.55) : c.texto),
+    iconColor: MaterialStateProperty.resolveWith((s) =>
+        s.contains(MaterialState.disabled) ? c.apagado.withOpacity(0.55) : c.apagado),
+    textStyle: MaterialStatePropertyAll(izTexto(13.2, c.texto)),
+    visualDensity: VisualDensity.compact,
+  );
+}
+
+/// O título de um grupo nos menus do Operador ("Escala", "Rolagem", "Cursor", "Opções").
+class _IzTituloDoMenu extends StatelessWidget {
+  final String texto;
+  const _IzTituloDoMenu(this.texto, {Key? key}) : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    final c = IzCores.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(10, 8, 10, 3),
+      child: Text(texto.toUpperCase(),
+          style: izTexto(10.5, c.apagado, w: FontWeight.w700, ls: 0.84)),
+    );
+  }
+}
+
+/// A linha entre grupos nos menus: a do Operador ou a do motor.
+Widget _izDivisor() => izideskOperador ? const _IzDivisorDoMenu() : const Divider();
+
+class _IzDivisorDoMenu extends StatelessWidget {
+  const _IzDivisorDoMenu({Key? key}) : super(key: key);
+
+  @override
+  Widget build(BuildContext context) => Container(
+        height: 1,
+        margin: const EdgeInsets.symmetric(vertical: 5, horizontal: 4),
+        color: IzCores.of(context).linha,
+      );
+}
+
+/// A coluna da marca dos itens: ✓ (opção ligada), ponto (a escolha do grupo), um ícone ou nada.
+Widget _izMarcaDoItem(BuildContext context, {bool certo = false, bool ponto = false,
+    bool apagado = false, String? icone}) {
+  final c = IzCores.of(context);
+  final cor = apagado ? c.apagado.withOpacity(0.55) : c.ciano;
+  Widget? dentro;
+  if (certo) {
+    dentro = izIcone('certo', 15, cor);
+  } else if (ponto) {
+    dentro = Container(
+        width: 7, height: 7, decoration: BoxDecoration(color: cor, shape: BoxShape.circle));
+  } else if (icone != null) {
+    dentro = izIcone(icone, 15, apagado ? c.apagado.withOpacity(0.55) : c.texto2);
+  }
+  return SizedBox(width: 16, height: 16, child: dentro == null ? null : Center(child: dentro));
 }
 
 Widget _izSeparador(BuildContext context, bool horizontal) {
@@ -460,16 +536,32 @@ class _ToolbarTheme {
   static Color? dividerColor(BuildContext context) =>
       MyTheme.color(context).divider;
 
-  static MenuStyle defaultMenuStyle(BuildContext context) => MenuStyle(
-        side: MaterialStateProperty.all(BorderSide(
-          width: 1,
-          color: borderColor(context),
-        )),
-        shape: MaterialStatePropertyAll(RoundedRectangleBorder(
-            borderRadius:
-                BorderRadius.circular(_ToolbarTheme.menuBorderRadius))),
-        padding: MaterialStateProperty.all(_ToolbarTheme.menuPadding),
+  static MenuStyle defaultMenuStyle(BuildContext context) {
+    // IZIDESK Operador: a caixa dos menus no padrão do Operador (amostra repaginacao-v1, item 5).
+    if (izideskOperador) {
+      final c = IzCores.of(context);
+      return MenuStyle(
+        backgroundColor: MaterialStatePropertyAll(c.surf),
+        surfaceTintColor: const MaterialStatePropertyAll(Colors.transparent),
+        shadowColor: MaterialStatePropertyAll(c.sombra),
+        elevation: const MaterialStatePropertyAll(12),
+        side: MaterialStatePropertyAll(BorderSide(color: c.linha, width: 1)),
+        shape: MaterialStatePropertyAll(
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
+        padding: const MaterialStatePropertyAll(EdgeInsets.all(6)),
+        minimumSize: const MaterialStatePropertyAll(Size(232, 0)),
       );
+    }
+    return MenuStyle(
+      side: MaterialStateProperty.all(BorderSide(
+        width: 1,
+        color: borderColor(context),
+      )),
+      shape: MaterialStatePropertyAll(RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(_ToolbarTheme.menuBorderRadius))),
+      padding: MaterialStateProperty.all(_ToolbarTheme.menuPadding),
+    );
+  }
   static final defaultMenuButtonStyle = ButtonStyle(
     backgroundColor: MaterialStatePropertyAll(Colors.transparent),
     padding: MaterialStatePropertyAll(EdgeInsets.zero),
@@ -1474,7 +1566,7 @@ class _ControlMenu extends StatelessWidget {
         ffi: ffi,
         menuChildrenGetter: (_) => toolbarControls(context, id, ffi).map((e) {
               if (e.divider) {
-                return Divider();
+                return _izDivisor();
               } else {
                 final hint = e.actionId == null
                     ? null
@@ -1507,6 +1599,7 @@ class _ControlMenu extends StatelessWidget {
                     child: child,
                     onPressed: e.onPressed,
                     ffi: ffi,
+                    izSemMarca: true,
                     trailingIcon: e.trailingIcon);
               }
             }).toList());
@@ -1554,8 +1647,9 @@ class ScreenAdjustor {
               MenuButton(
                   child: Text(translate('Adjust Window')),
                   onPressed: () => doAdjustWindow(context),
+                  izIconeDoItem: 'ajustar',
                   ffi: ffi),
-              Divider(),
+              _izDivisor(),
             ],
           );
         });
@@ -1918,8 +2012,11 @@ class _DisplayMenuState extends State<_DisplayMenu> {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     menuChildrenGetter(_IconSubmenuButtonState state) {
+      // IZIDESK Operador: os grupos com título (amostra repaginacao-v1, item 5).
+      final operador = izideskOperador;
       final menuChildren = <Widget>[
         _screenAdjustor.adjustWindow(context),
+        if (operador) const _IzTituloDoMenu('Escala'),
         viewStyle(customPercent: _customPercent),
         scrollStyle(state, colorScheme),
         imageQuality(),
@@ -1937,7 +2034,7 @@ class _DisplayMenuState extends State<_DisplayMenu> {
             child: Text(translate("Virtual display")),
           ),
         if (ffi.connType == ConnType.defaultConn) cursorToggles(),
-        Divider(),
+        operador ? const _IzTituloDoMenu('Opções') : Divider(),
         toggles(),
       ];
       // privacy mode
@@ -2018,7 +2115,8 @@ class _DisplayMenuState extends State<_DisplayMenu> {
                   closeOnActivate: !keepOpenForThisItem);
             }).toList(),
             // Only show a divider when custom is NOT selected
-            if (!isCustomSelected) Divider(),
+            // IZIDESK Operador: o título do grupo seguinte faz a separação.
+            if (!isCustomSelected && !izideskOperador) Divider(),
             _customControlsIfCustomSelected(
                 onChanged: (v) => customPercent.value = v),
           ]);
@@ -2059,7 +2157,10 @@ class _DisplayMenuState extends State<_DisplayMenu> {
       };
     }(), hasData: (data) {
       final visible = data['visible'] as bool;
-      if (!visible) return Offstage();
+      // IZIDESK Operador: na Escala adaptada a Rolagem aparece apagada, em vez de sumir
+      // (amostra repaginacao-v1, item 5).
+      final operador = izideskOperador;
+      if (!visible && !operador) return Offstage();
       final groupValue = data['scrollStyle'] as String;
       final edgeScrollEdgeThickness = data['edgeScrollEdgeThickness'] as int;
 
@@ -2080,14 +2181,15 @@ class _DisplayMenuState extends State<_DisplayMenu> {
         state.setState(() {});
       }
 
-      return Obx(() => Column(children: [
+      return Obx(() {
+        final vale = visible && widget.ffi.canvasModel.imageOverflow.value;
+        return Column(children: [
+            if (operador) const _IzTituloDoMenu('Rolagem'),
             RdoMenuButton<String>(
               child: Text(translate('ScrollAuto')),
               value: kRemoteScrollStyleAuto,
               groupValue: groupValue,
-              onChanged: widget.ffi.canvasModel.imageOverflow.value
-                  ? (value) => onChangeScrollStyle(value)
-                  : null,
+              onChanged: vale ? (value) => onChangeScrollStyle(value) : null,
               closeOnActivate: groupValue != kRemoteScrollStyleEdge,
               ffi: widget.ffi,
             ),
@@ -2095,9 +2197,7 @@ class _DisplayMenuState extends State<_DisplayMenu> {
               child: Text(translate('Scrollbar')),
               value: kRemoteScrollStyleBar,
               groupValue: groupValue,
-              onChanged: widget.ffi.canvasModel.imageOverflow.value
-                  ? (value) => onChangeScrollStyle(value)
-                  : null,
+              onChanged: vale ? (value) => onChangeScrollStyle(value) : null,
               closeOnActivate: groupValue != kRemoteScrollStyleEdge,
               ffi: widget.ffi,
             ),
@@ -2107,21 +2207,20 @@ class _DisplayMenuState extends State<_DisplayMenu> {
                 value: kRemoteScrollStyleEdge,
                 groupValue: groupValue,
                 closeOnActivate: false,
-                onChanged: widget.ffi.canvasModel.imageOverflow.value
-                    ? (value) => onChangeScrollStyle(value)
-                    : null,
+                onChanged: vale ? (value) => onChangeScrollStyle(value) : null,
                 ffi: widget.ffi,
               ),
               Offstage(
-                  offstage: groupValue != kRemoteScrollStyleEdge,
+                  offstage: groupValue != kRemoteScrollStyleEdge || !visible,
                   child: EdgeThicknessControl(
                     value: edgeScrollEdgeThickness.toDouble(),
                     onChanged: onChangeEdgeScrollEdgeThickness,
                     colorScheme: colorScheme,
                   )),
             ],
-            Divider(),
-          ]));
+            _izDivisor(),
+          ]);
+      });
     });
   }
 
@@ -2173,7 +2272,7 @@ class _DisplayMenuState extends State<_DisplayMenu> {
           final v = data as List<TToggleMenu>;
           if (v.isEmpty) return Offstage();
           return Column(children: [
-            Divider(),
+            izideskOperador ? const _IzTituloDoMenu('Cursor') : Divider(),
             ...v
                 .map((e) => CkbMenuButton(
                     value: e.value,
@@ -2728,7 +2827,7 @@ class _KeyboardMenu extends StatelessWidget {
               ffi: ffi) as Widget)
           .toList();
       if (toggles.isNotEmpty) {
-        toggles.add(Divider());
+        toggles.add(_izDivisor());
       }
       return toggles;
     }
@@ -2743,12 +2842,12 @@ class _KeyboardMenu extends StatelessWidget {
               keyboardMode(),
               localKeyboardType(),
               inputSource(),
-              Divider(),
+              _izDivisor(),
               viewMode(),
               if ([kPeerPlatformWindows, kPeerPlatformMacOS, kPeerPlatformLinux]
                   .contains(pi.platform))
                 showMyCursor(),
-              Divider(),
+              _izDivisor(),
               ...toolbarToggles(),
               ...mouseSpeed(),
               ...mobileActions(),
@@ -2831,7 +2930,11 @@ class _KeyboardMenu extends StatelessWidget {
           ffi: ffi,
         ));
       }
-      return Column(children: list);
+      // IZIDESK Operador: o grupo com título (amostra repaginacao-v1, item 5).
+      return Column(children: [
+        if (izideskOperador && list.isNotEmpty) const _IzTituloDoMenu('Modo do teclado'),
+        ...list,
+      ]);
     });
   }
 
@@ -3025,6 +3128,7 @@ class _ChatMenuState extends State<_ChatMenu> {
     return MenuButton(
         child: Text(translate('Text chat')),
         ffi: widget.ffi,
+        izIconeDoItem: 'mensagem',
         onPressed: _textChatOnPressed);
   }
 
@@ -3045,6 +3149,7 @@ class _ChatMenuState extends State<_ChatMenu> {
     return MenuButton(
       child: Text(translate('Voice call')),
       ffi: widget.ffi,
+      izIconeDoItem: 'telefone',
       onPressed: () =>
           bind.sessionRequestVoiceCall(sessionId: widget.ffi.sessionId),
     );
@@ -3199,6 +3304,16 @@ class _CloseMenu extends StatelessWidget {
       assetName: 'assets/close.svg',
       tooltip: 'Close',
       onPressed: () async {
+        // IZIDESK Operador: a mesma pergunta do X da aba (amostra repaginacao-v1, item 9).
+        if (izideskOperador) {
+          final sim = await izideskPergunta(
+            titulo: 'Encerrar o atendimento',
+            texto:
+                'A tela de ${izideskNomeDaEstacao(id)} fecha, e a Estação deixa de ser controlada.',
+            confirmar: 'Encerrar',
+          );
+          if (!sim) return;
+        }
         if (await showConnEndAuditDialogCloseCanceled(ffi: ffi)) {
           return;
         }
@@ -3337,6 +3452,9 @@ class _IconSubmenuButton extends StatefulWidget {
 class _IconSubmenuButtonState extends State<_IconSubmenuButton> {
   bool hover = false;
 
+  /// IZIDESK Operador: o menu deste botão está aberto (o botão fica marcado na barra).
+  bool aberto = false;
+
   @override // discard @protected
   void setState(VoidCallback fn) {
     super.setState(fn);
@@ -3348,8 +3466,9 @@ class _IconSubmenuButtonState extends State<_IconSubmenuButton> {
     final operador = izideskOperador;
     final nomeIz =
         operador && widget.icon == null ? _kIzideskIconeDoBotao[widget.svg] : null;
-    final aparencia =
-        nomeIz == null ? null : _IzAparencia.de(context, nomeIz, widget.color, hover);
+    final aparencia = nomeIz == null
+        ? null
+        : _IzAparencia.de(context, nomeIz, widget.color, hover, aberto: aberto);
     final icon = aparencia?.icone ??
         widget.icon ??
         SvgPicture.asset(
@@ -3371,6 +3490,20 @@ class _IconSubmenuButtonState extends State<_IconSubmenuButton> {
             menuStyle:
                 widget.menuStyle ?? _ToolbarTheme.defaultMenuStyle(context),
             style: _ToolbarTheme.defaultMenuButtonStyle,
+            onOpen: operador
+                ? () {
+                    if (mounted) setState(() => aberto = true);
+                  }
+                : null,
+            onClose: operador
+                ? () {
+                    // O menu pode fechar no meio de um desenho (a barra sumindo): marca no
+                    // quadro seguinte.
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (mounted && aberto) setState(() => aberto = false);
+                    });
+                  }
+                : null,
             onHover: (value) => setState(() {
                   hover = value;
                 }),
@@ -3412,8 +3545,11 @@ class _SubmenuButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final operador = izideskOperador;
     return SubmenuButton(
       key: key,
+      style: operador ? _izEstiloDoItem(context) : null,
+      leadingIcon: operador ? _izMarcaDoItem(context) : null,
       child: child,
       menuChildren:
           menuChildren.map((e) => _buildPointerTrackWidget(e, ffi)).toList(),
@@ -3427,18 +3563,31 @@ class MenuButton extends StatelessWidget {
   final Widget? trailingIcon;
   final Widget? child;
   final FFI? ffi;
+
+  /// IZIDESK Operador: o ícone na coluna da marca ("Ajustar janela", os itens do Chat).
+  final String? izIconeDoItem;
+
+  /// IZIDESK Operador: sem a coluna da marca (o menu Ações não tem opções de ligar).
+  final bool izSemMarca;
   MenuButton(
       {Key? key,
       this.onPressed,
       this.trailingIcon,
       required this.child,
-      this.ffi})
+      this.ffi,
+      this.izIconeDoItem,
+      this.izSemMarca = false})
       : super(key: key);
 
   @override
   Widget build(BuildContext context) {
+    final operador = izideskOperador;
     return MenuItemButton(
         key: key,
+        style: operador ? _izEstiloDoItem(context) : null,
+        leadingIcon: operador && !izSemMarca
+            ? _izMarcaDoItem(context, icone: izIconeDoItem, apagado: onPressed == null)
+            : null,
         onPressed: onPressed != null
             ? () {
                 if (ffi != null) {
@@ -3467,6 +3616,24 @@ class CkbMenuButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // IZIDESK Operador: ✓ em ciano na opção ligada (amostra repaginacao-v1, item 5).
+    if (izideskOperador) {
+      return MenuItemButton(
+        key: key,
+        style: _izEstiloDoItem(context),
+        leadingIcon:
+            _izMarcaDoItem(context, certo: value == true, apagado: onChanged == null),
+        onPressed: onChanged != null
+            ? () {
+                if (ffi != null) {
+                  _menuDismissCallback(ffi!);
+                }
+                onChanged?.call(!(value ?? false));
+              }
+            : null,
+        child: child,
+      );
+    }
     return CheckboxMenuButton(
       key: key,
       value: value,
@@ -3503,6 +3670,24 @@ class RdoMenuButton<T> extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // IZIDESK Operador: o ponto ciano na escolha do grupo (amostra repaginacao-v1, item 5).
+    if (izideskOperador) {
+      return MenuItemButton(
+        style: _izEstiloDoItem(context),
+        closeOnActivate: closeOnActivate,
+        leadingIcon: _izMarcaDoItem(context,
+            ponto: value == groupValue, apagado: onChanged == null),
+        onPressed: onChanged != null
+            ? () {
+                if (ffi != null && closeOnActivate) {
+                  _menuDismissCallback(ffi!);
+                }
+                onChanged?.call(value);
+              }
+            : null,
+        child: child,
+      );
+    }
     return RadioMenuButton(
       value: value,
       groupValue: groupValue,

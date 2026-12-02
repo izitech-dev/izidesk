@@ -497,9 +497,36 @@ void izideskEsqueceSessao(String motor) {
   if (izideskAvisoDaSessao.value?.motor == motor) izideskAvisoDaSessao.value = null;
 }
 
-String _izNomeDaEstacao(String motor) {
+String _izNomeDaEstacao(String motor) => izideskNomeDaEstacao(motor);
+
+/// O nome da Estação de uma sessão, sempre em maiúsculas. Sem ele nesta janela (a Transferência
+/// de arquivos é outra janela, com memória própria), o nome gravado na lista do Operador; sem
+/// nenhum dos dois, a ID do motor.
+String izideskNomeDaEstacao(String motor) {
   final nome = izideskNomesDasSessoes[motor];
-  return nome == null || nome.isEmpty ? motor : nome;
+  if (nome != null && nome.isNotEmpty) return nome.toUpperCase();
+  return izideskNomeGravado(motor);
+}
+
+/// O nome da Estação pela lista gravada do Operador (Favoritos e Acessos Recentes), pela ID do
+/// motor: o apelido ou o nome da Plataforma, em maiúsculas. Sem ela na lista, a ID do motor.
+String izideskNomeGravado(String motor) {
+  try {
+    final cru = bind.mainGetLocalOption(key: 'izidesk-operador-estacoes');
+    if (cru.isEmpty) return motor;
+    final lista = jsonDecode(cru);
+    if (lista is! List) return motor;
+    for (final j in lista) {
+      if (j is! Map || '${j['motor'] ?? ''}' != motor) continue;
+      final apelido = '${j['apelido'] ?? ''}'.trim();
+      final nome = '${j['nome'] ?? ''}'.trim();
+      if (apelido.isNotEmpty) return apelido.toUpperCase();
+      if (nome.isNotEmpty) return nome.toUpperCase();
+    }
+  } catch (_) {
+    // Sem a lista, fica a ID.
+  }
+  return motor;
 }
 
 /// As sessões numa lista vinda do motor: `{"atual":…, "lista":[{"sid":…,"nome":"tipo|usuário"}]}`
@@ -954,48 +981,615 @@ class IzDialogo extends CustomAlertDialog {
   Widget build(BuildContext context) => corpo;
 }
 
-Widget _izVeu(Widget filho) => Container(
-      color: const Color(0x590B1B33),
+// ---------------------------------------------------------------- o kit dos diálogos
+// A moldura, os botões e o cartão dos diálogos do Operador (amostras aprovadas sessoes-v1 e
+// repaginacao-v1). O véu é só o do IZIDESK: o gerenciador de diálogos do motor não pinta o dele
+// no Operador (era o véu duplo).
+
+/// O véu atrás dos diálogos: o mesmo nos dois temas, mais escuro no escuro.
+Color izideskCorDoVeu(BuildContext context) =>
+    IzCores.escuroEm(context) ? const Color(0x8C000000) : const Color(0x590B1B33);
+
+Widget izVeu(BuildContext context, Widget filho) => Container(
+      color: izideskCorDoVeu(context),
       alignment: Alignment.center,
       padding: const EdgeInsets.all(16),
       child: Material(type: MaterialType.transparency, child: filho),
     );
 
-BoxDecoration _izCaixaDoDialogo(IzCores c) => BoxDecoration(
+Widget _izVeu(Widget filho) => Builder(builder: (context) => izVeu(context, filho));
+
+BoxDecoration izCaixaDoDialogo(IzCores c) => BoxDecoration(
       color: c.surf,
       borderRadius: BorderRadius.circular(16),
       border: Border.all(color: c.linha, width: 1),
       boxShadow: [BoxShadow(color: c.sombra, blurRadius: 60, offset: const Offset(0, 24))],
     );
 
-Widget _izBotao(IzCores c, String texto,
-    {required VoidCallback aoTocar, bool principal = false, String? icone}) {
-  return IzSobre(
-    aoTocar: aoTocar,
-    builder: (sobre) => Container(
-      height: 38,
-      padding: const EdgeInsets.symmetric(horizontal: 18),
-      alignment: Alignment.center,
-      decoration: BoxDecoration(
-        color: principal
-            ? (sobre ? c.ciano.withOpacity(0.88) : c.ciano)
-            : (sobre ? c.quieto : c.surf),
-        border: principal ? null : Border.all(color: c.linha2, width: 1),
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (icone != null) ...[
-            izIcone(icone, 15, principal ? Colors.white : c.texto2),
-            const SizedBox(width: 7),
+BoxDecoration _izCaixaDoDialogo(IzCores c) => izCaixaDoDialogo(c);
+
+/// O tipo de um botão do Operador.
+enum IzTipoDeBotao { secundario, principal, perigo }
+
+/// A cor do texto sobre o ciano e sobre o vermelho: clara no tema claro, escura no escuro (o
+/// branco sobre o ciano claro do tema escuro ficava difícil de ler).
+Color izideskTintaSobreCor(IzCores c) => c.cianoTinta;
+
+Widget izBotao(IzCores c, String texto,
+    {required VoidCallback? aoTocar,
+    IzTipoDeBotao tipo = IzTipoDeBotao.secundario,
+    String? icone,
+    double altura = 38}) {
+  final cheio = tipo != IzTipoDeBotao.secundario;
+  final base = tipo == IzTipoDeBotao.perigo ? c.ruim : c.ciano;
+  final tinta = cheio ? izideskTintaSobreCor(c) : c.texto2;
+  final desligado = aoTocar == null;
+  return Opacity(
+    opacity: desligado ? 0.5 : 1,
+    child: IzSobre(
+      aoTocar: aoTocar,
+      builder: (sobre) => Container(
+        height: altura,
+        padding: EdgeInsets.symmetric(horizontal: altura < 36 ? 13 : 18),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: cheio
+              ? (sobre && !desligado ? base.withOpacity(0.88) : base)
+              : (sobre && !desligado ? c.quieto : c.surf),
+          border: cheio ? null : Border.all(color: c.linha2, width: 1),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (icone != null) ...[
+              izIcone(icone, 15, tinta),
+              const SizedBox(width: 7),
+            ],
+            Text(texto,
+                style: izTexto(altura < 36 ? 12.6 : 13.4, tinta, w: FontWeight.w700)),
           ],
-          Text(texto,
-              style: izTexto(13.4, principal ? Colors.white : c.texto2, w: FontWeight.w700)),
+        ),
+      ),
+    ),
+  );
+}
+
+Widget _izBotao(IzCores c, String texto,
+        {required VoidCallback aoTocar, bool principal = false, String? icone}) =>
+    izBotao(c, texto,
+        aoTocar: aoTocar,
+        tipo: principal ? IzTipoDeBotao.principal : IzTipoDeBotao.secundario,
+        icone: icone);
+
+/// O quadrado do ícone dos diálogos: ciano (informação, pergunta) ou vermelho (erro, ação que
+/// apaga ou derruba).
+Widget izQuadroDoIcone(IzCores c, String icone, {bool ruim = false, double tamanho = 40}) {
+  return Container(
+    width: tamanho,
+    height: tamanho,
+    alignment: Alignment.center,
+    decoration: BoxDecoration(
+      color: ruim ? c.ruimSuave : c.cianoSuave,
+      borderRadius: BorderRadius.circular(tamanho * 0.3),
+    ),
+    child: izIcone(icone, tamanho / 2, ruim ? c.ruim : c.ciano),
+  );
+}
+
+/// Um botão de diálogo: o texto, o tipo, o ícone e o que faz.
+class IzBotaoDoDialogo {
+  final String texto;
+  final IzTipoDeBotao tipo;
+  final String? icone;
+  final VoidCallback aoTocar;
+  const IzBotaoDoDialogo(this.texto, this.aoTocar,
+      {this.tipo = IzTipoDeBotao.secundario, this.icone});
+}
+
+/// O diálogo do Operador (amostra repaginacao-v1): o ícone no quadrado, o título, o texto, o que
+/// vier abaixo dele (um campo, uma caixa de marcar, o detalhe) e os botões à direita.
+class IzMoldura extends StatelessWidget {
+  final String icone;
+  final bool ruim;
+  final String titulo;
+  final String texto;
+  final Widget? extra;
+  final List<IzBotaoDoDialogo> botoes;
+  final double largura;
+  const IzMoldura({
+    Key? key,
+    required this.icone,
+    this.ruim = false,
+    required this.titulo,
+    required this.texto,
+    this.extra,
+    required this.botoes,
+    this.largura = 440,
+  }) : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    final c = IzCores.of(context);
+    return izVeu(
+      context,
+      Container(
+        width: largura,
+        padding: const EdgeInsets.fromLTRB(22, 22, 22, 18),
+        decoration: izCaixaDoDialogo(c),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                izQuadroDoIcone(c, icone, ruim: ruim),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const SizedBox(height: 2),
+                      Text(titulo, style: izTexto(17, c.texto, w: FontWeight.w800)),
+                      if (texto.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Text(texto, style: izTexto(13.4, c.texto2, lh: 19)),
+                      ],
+                      if (extra != null) extra!,
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 18),
+            Wrap(
+              alignment: WrapAlignment.end,
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final b in botoes) izBotao(c, b.texto, aoTocar: b.aoTocar, tipo: b.tipo, icone: b.icone),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// A linha "Detalhe:" abaixo do texto (a frase do motor, para o diagnóstico).
+Widget izDetalhe(IzCores c, String texto) => Container(
+      margin: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: c.surf2,
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: c.linha, width: 1),
+      ),
+      child: SelectableText('Detalhe: $texto',
+          style: izTexto(12, c.apagado, lh: 17, mono: true)),
+    );
+
+/// Mostra um diálogo do Operador. Enter aperta o botão principal (ou o de perigo); Esc, o
+/// primeiro botão. Devolve a tag do diálogo.
+String izideskMostraDialogo(
+  OverlayDialogManager dialogManager, {
+  required String icone,
+  bool ruim = false,
+  required String titulo,
+  required String texto,
+  Widget Function(StateSetter setState)? extra,
+  required List<IzBotaoDoDialogo> Function(VoidCallback fecha) botoes,
+  String? tag,
+  double largura = 440,
+}) {
+  final marca = tag ?? 'izidesk-dialogo-${DateTime.now().microsecondsSinceEpoch}';
+  dialogManager.show((setState, close, context) {
+    final lista = botoes(() => close());
+    IzBotaoDoDialogo? confirma;
+    for (final b in lista) {
+      if (b.tipo != IzTipoDeBotao.secundario) confirma = b;
+    }
+    final cancela = lista.isEmpty ? null : lista.first;
+    return IzDialogo(
+      aoConfirmar: confirma?.aoTocar,
+      aoCancelar: cancela?.aoTocar,
+      corpo: IzTeclas(
+        aoConfirmar: confirma?.aoTocar,
+        aoCancelar: cancela?.aoTocar,
+        filho: IzMoldura(
+          icone: icone,
+          ruim: ruim,
+          titulo: titulo,
+          texto: texto,
+          extra: extra?.call(setState),
+          botoes: lista,
+          largura: largura,
+        ),
+      ),
+    );
+  }, tag: marca);
+  return marca;
+}
+
+/// Uma pergunta na moldura do Operador (Cancelar e o botão da ação). Enter confirma; Esc cancela.
+/// Devolve true quando a pessoa confirma.
+Future<bool> izideskConfirma(
+  OverlayDialogManager dialogManager, {
+  required String icone,
+  bool ruim = false,
+  required String titulo,
+  required String texto,
+  required String confirmar,
+  IzTipoDeBotao tipo = IzTipoDeBotao.principal,
+  Widget Function(StateSetter setState)? extra,
+}) async {
+  final resposta = await dialogManager.show<bool>((setState, close, context) {
+    void sim() => close(true);
+    void nao() => close(false);
+    return IzDialogo(
+      aoConfirmar: sim,
+      aoCancelar: nao,
+      corpo: IzTeclas(
+        aoConfirmar: sim,
+        aoCancelar: nao,
+        filho: IzMoldura(
+          icone: icone,
+          ruim: ruim,
+          titulo: titulo,
+          texto: texto,
+          extra: extra?.call(setState),
+          botoes: [
+            IzBotaoDoDialogo('Cancelar', nao),
+            IzBotaoDoDialogo(confirmar, sim, tipo: tipo),
+          ],
+        ),
+      ),
+    );
+  });
+  return resposta == true;
+}
+
+/// Enter e Esc nos diálogos desenhados pelo IZIDESK (o IzDialogo não passa pela moldura do motor,
+/// que é quem cuida das teclas).
+class IzTeclas extends StatelessWidget {
+  final VoidCallback? aoConfirmar;
+  final VoidCallback? aoCancelar;
+  final Widget filho;
+  const IzTeclas({Key? key, this.aoConfirmar, this.aoCancelar, required this.filho})
+      : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    return Focus(
+      autofocus: true,
+      onKeyEvent: (_, evento) {
+        if (evento is! KeyDownEvent) return KeyEventResult.ignored;
+        if (evento.logicalKey == LogicalKeyboardKey.escape && aoCancelar != null) {
+          aoCancelar!();
+          return KeyEventResult.handled;
+        }
+        if ((evento.logicalKey == LogicalKeyboardKey.enter ||
+                evento.logicalKey == LogicalKeyboardKey.numpadEnter) &&
+            aoConfirmar != null) {
+          aoConfirmar!();
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
+      child: filho,
+    );
+  }
+}
+
+/// O campo de texto dos diálogos do Operador (Renomear, Nova pasta): altura 40, borda que fica
+/// ciano com o foco.
+class IzCampo extends StatelessWidget {
+  final TextEditingController controller;
+  final String dica;
+  final int? maximo;
+  final bool maiusculas;
+  final ValueChanged<String>? aoEnviar;
+  const IzCampo({
+    Key? key,
+    required this.controller,
+    this.dica = '',
+    this.maximo,
+    this.maiusculas = false,
+    this.aoEnviar,
+  }) : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    final c = IzCores.of(context);
+    OutlineInputBorder borda(Color cor, double largura) => OutlineInputBorder(
+          borderRadius: BorderRadius.circular(10),
+          borderSide: BorderSide(color: cor, width: largura),
+        );
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: TextField(
+        controller: controller,
+        autofocus: true,
+        maxLength: maximo,
+        textCapitalization:
+            maiusculas ? TextCapitalization.characters : TextCapitalization.none,
+        onSubmitted: aoEnviar,
+        cursorColor: c.texto,
+        style: izTexto(13.6, c.texto),
+        decoration: InputDecoration(
+          isDense: true,
+          counterText: '',
+          hintText: dica,
+          hintStyle: izTexto(13.6, c.apagado),
+          filled: true,
+          fillColor: c.surf,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+          enabledBorder: borda(c.linha2, 1),
+          border: borda(c.linha2, 1),
+          focusedBorder: borda(c.ciano, 1.5),
+        ),
+      ),
+    );
+  }
+}
+
+/// A caixa de marcar dos diálogos do Operador ("Fazer isto para todos"), com uma explicação
+/// opcional embaixo.
+Widget izMarca(IzCores c, String texto, bool marcada, ValueChanged<bool> aoMudar,
+    {String? explicacao}) {
+  return Padding(
+    padding: const EdgeInsets.only(top: 12),
+    child: IzSobre(
+      aoTocar: () => aoMudar(!marcada),
+      builder: (_) => Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 18,
+            height: 18,
+            margin: const EdgeInsets.only(top: 1),
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: marcada ? c.ciano : c.surf,
+              borderRadius: BorderRadius.circular(5),
+              border: Border.all(color: marcada ? c.ciano : c.linha2, width: 1),
+            ),
+            child: marcada ? izIcone('certo', 13, c.cianoTinta) : null,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(texto, style: izTexto(13.2, c.texto, w: FontWeight.w700)),
+                if (explicacao != null)
+                  Text(explicacao, style: izTexto(12, c.apagado, lh: 17)),
+              ],
+            ),
+          ),
         ],
       ),
     ),
   );
+}
+
+/// O tema dos controles dentro dos diálogos do motor que ganham a moldura do Operador
+/// (Qualidade personalizada, Velocidade do trackpad, Resolução): campos, caixas, opções e
+/// controles deslizantes em ciano.
+ThemeData izideskTemaDosControles(BuildContext context) {
+  final c = IzCores.of(context);
+  final base = Theme.of(context);
+  OutlineInputBorder borda(Color cor, double largura) => OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: BorderSide(color: cor, width: largura),
+      );
+  return base.copyWith(
+    colorScheme: base.colorScheme.copyWith(primary: c.ciano, secondary: c.ciano),
+    textSelectionTheme: TextSelectionThemeData(cursorColor: c.texto),
+    inputDecorationTheme: InputDecorationTheme(
+      isDense: true,
+      filled: true,
+      fillColor: c.surf,
+      hintStyle: izTexto(13.6, c.apagado),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+      border: borda(c.linha2, 1),
+      enabledBorder: borda(c.linha2, 1),
+      focusedBorder: borda(c.ciano, 1.5),
+    ),
+    checkboxTheme: CheckboxThemeData(
+      fillColor: MaterialStateProperty.resolveWith(
+          (s) => s.contains(MaterialState.selected) ? c.ciano : Colors.transparent),
+      checkColor: MaterialStatePropertyAll(c.cianoTinta),
+      side: BorderSide(color: c.linha2, width: 1),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(5)),
+    ),
+    radioTheme: RadioThemeData(
+      fillColor: MaterialStateProperty.resolveWith(
+          (s) => s.contains(MaterialState.selected) ? c.ciano : c.apagado),
+    ),
+    sliderTheme: base.sliderTheme.copyWith(
+      activeTrackColor: c.ciano,
+      inactiveTrackColor: c.surf3,
+      thumbColor: c.ciano,
+      overlayColor: c.cianoSuave,
+      valueIndicatorColor: c.ciano,
+    ),
+  );
+}
+
+/// A moldura dos diálogos do motor no Operador: a caixa, o véu, o título e o texto com a letra
+/// do Operador, os controles em ciano e os botões à direita. A largura é a dos diálogos IZIDESK
+/// (440); diálogos que pedem mais espaço ganham até 640.
+Widget izideskMolduraGenerica(BuildContext context,
+    {Widget? titulo,
+    required Widget conteudo,
+    List<Widget>? acoes,
+    BoxConstraints? restricao}) {
+  final c = IzCores.of(context);
+  final pedida = restricao?.maxWidth ?? 500;
+  final double largura =
+      (pedida.isFinite && pedida != 500) ? (pedida + 44).clamp(440.0, 640.0) : 440.0;
+  return Theme(
+    data: izideskTemaDosControles(context),
+    child: izVeu(
+      context,
+      ConstrainedBox(
+        constraints: BoxConstraints(
+            maxWidth: largura, maxHeight: MediaQuery.of(context).size.height * 0.86),
+        child: Container(
+          width: largura,
+          padding: const EdgeInsets.fromLTRB(22, 22, 22, 18),
+          decoration: izCaixaDoDialogo(c),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (titulo != null) ...[
+                IconTheme.merge(
+                  data: IconThemeData(color: c.ciano, size: 20),
+                  child: DefaultTextStyle.merge(
+                    style: izTexto(17, c.texto, w: FontWeight.w800),
+                    child: titulo,
+                  ),
+                ),
+                const SizedBox(height: 10),
+              ],
+              Flexible(
+                child: SingleChildScrollView(
+                  child: DefaultTextStyle.merge(
+                    style: izTexto(13.4, c.texto2, lh: 19),
+                    child: conteudo,
+                  ),
+                ),
+              ),
+              if (acoes != null && acoes.isNotEmpty) ...[
+                const SizedBox(height: 18),
+                Wrap(
+                  alignment: WrapAlignment.end,
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: acoes,
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+/// O ícone de cada tipo de mensagem do motor, no quadrado do Operador: (ícone, vermelho?).
+(String, bool) _izIconeDaMensagem(String type) {
+  if (type.contains('error') || type == 're-input-password') return ('alerta', true);
+  if (type.contains('success')) return ('certo', false);
+  if (type == 'wait-uac' || type == 'wait-remote-accept-nook') return ('relogio', false);
+  if (type == 'on-uac' || type == 'on-foreground-elevated') return ('chave', false);
+  if (type.contains('insecure')) return ('alerta', true);
+  return ('info', false);
+}
+
+/// O conteúdo das mensagens do motor no Operador (o "title" vai aqui, não na moldura).
+Widget izideskConteudoDaMensagem(String type, String titulo, String texto) {
+  return Builder(builder: (context) {
+    final c = IzCores.of(context);
+    final (icone, ruim) = _izIconeDaMensagem(type);
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        izQuadroDoIcone(c, icone, ruim: ruim),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const SizedBox(height: 2),
+              Text(titulo, style: izTexto(17, c.texto, w: FontWeight.w800)),
+              const SizedBox(height: 4),
+              SelectableText(texto, style: izTexto(13.4, c.texto2, lh: 19)),
+            ],
+          ),
+        ),
+      ],
+    );
+  });
+}
+
+/// O aviso rápido do Operador (no lugar da pílula preta do rodapé): o ícone, o texto, a caixa
+/// do Operador. Some em 4 segundos.
+void izideskAvisoRapido(String texto,
+    {OverlayState? overlayState, bool erro = true, Duration duracao = const Duration(seconds: 4)}) {
+  final estado = overlayState ?? globalKey.currentState?.overlay;
+  if (estado == null) return;
+  final entrada = OverlayEntry(builder: (context) {
+    final c = IzCores.of(context);
+    return IgnorePointer(
+      child: Align(
+        alignment: const Alignment(0.0, 0.88),
+        child: Material(
+          type: MaterialType.transparency,
+          child: Container(
+            constraints: const BoxConstraints(maxWidth: 520),
+            padding: const EdgeInsets.fromLTRB(12, 10, 16, 10),
+            decoration: BoxDecoration(
+              color: c.surf,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: c.linha, width: 1),
+              boxShadow: [BoxShadow(color: c.sombra, blurRadius: 44, offset: const Offset(0, 18))],
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                izQuadroDoIcone(c, erro ? 'alerta' : 'info', ruim: erro, tamanho: 30),
+                const SizedBox(width: 10),
+                Flexible(child: Text(texto, style: izTexto(13.2, c.texto))),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  });
+  estado.insert(entrada);
+  Future.delayed(duracao, () {
+    try {
+      entrada.remove();
+    } catch (_) {}
+  });
+}
+
+// ---------------------------------------------------------------- conectando
+
+/// O cartão de "acontecendo agora" (Conectando, Esperando a imagem, a volta): o círculo girando,
+/// o título, o texto, o passo piscando e, se houver, o Cancelar.
+Widget izideskCartaoAgora(
+    {required String titulo,
+    required String texto,
+    String passo = 'Reconectando',
+    VoidCallback? aoCancelar}) {
+  return _IzCartaoDaVolta(titulo: titulo, texto: texto, passo: passo, aoCancelar: aoCancelar);
+}
+
+/// "Conectando à X" (ou, com [imagem], "Conectado à X · Esperando a primeira imagem da tela"),
+/// no lugar do "Conectando..." e do "Aguardando pela imagem" do motor. Cancelar fecha a aba.
+void izideskMostraConectando(OverlayDialogManager dialogManager, String motor,
+    {bool imagem = false, required VoidCallback aoCancelar, String? tag}) {
+  final nome = izideskNomeDaEstacao(motor);
+  dialogManager.show((setState, close, context) {
+    return IzDialogo(
+      aoCancelar: aoCancelar,
+      corpo: izideskCartaoAgora(
+        titulo: imagem ? 'Conectado à $nome' : 'Conectando à $nome',
+        texto: imagem
+            ? 'Esperando a primeira imagem da tela.'
+            : 'Abrindo a conexão com a Estação. Leva alguns segundos.',
+        passo: imagem ? 'Esperando a imagem' : 'Conectando',
+        aoCancelar: aoCancelar,
+      ),
+    );
+  }, tag: tag);
 }
 
 /// "Quem você vai atender?": as pessoas usando agora e as telas de login.
@@ -1185,7 +1779,14 @@ class _IzLinhaDeSessao extends StatelessWidget {
 class _IzCartaoDaVolta extends StatefulWidget {
   final String titulo;
   final String texto;
-  const _IzCartaoDaVolta({Key? key, required this.titulo, required this.texto})
+  final String passo;
+  final VoidCallback? aoCancelar;
+  const _IzCartaoDaVolta(
+      {Key? key,
+      required this.titulo,
+      required this.texto,
+      this.passo = 'Reconectando',
+      this.aoCancelar})
       : super(key: key);
 
   @override
@@ -1243,9 +1844,13 @@ class _IzCartaoDaVoltaState extends State<_IzCartaoDaVolta> with TickerProviderS
                 ),
               ),
               const SizedBox(width: 8),
-              Text('Reconectando', style: izTexto(12, c.apagado, w: FontWeight.w600)),
+              Text(widget.passo, style: izTexto(12, c.apagado, w: FontWeight.w600)),
             ],
           ),
+          if (widget.aoCancelar != null) ...[
+            const SizedBox(height: 16),
+            izBotao(c, 'Cancelar', aoTocar: widget.aoCancelar),
+          ],
         ],
       ),
     ));
@@ -1383,7 +1988,7 @@ double izideskAlturaDaMoldura() =>
 String izideskTituloDaAba(String chave) {
   if (izideskEhNovaConexao(chave)) return 'IZIDESK Operador';
   final nome = izideskNomesDasSessoes[chave];
-  return '${nome == null || nome.isEmpty ? chave : nome} · IZIDESK Operador';
+  return '${nome == null || nome.isEmpty ? chave : nome.toUpperCase()} · IZIDESK Operador';
 }
 
 // ---------------------------------------------------------------- preferências deste computador

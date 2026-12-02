@@ -75,4 +75,8 @@ jobs:
             lib/models/state_model.dart \
             lib/models/shortcut_model.dart \
             lib/models/model.dart \
+            lib/models/file_model.dart \
+            lib/desktop/pages/file_manager_page.dart \
+            lib/desktop/pages/file_manager_tab_page.dart \
+            lib/common/widgets/chat_page.dart \
             lib/main.dart

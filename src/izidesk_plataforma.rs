@@ -114,6 +114,26 @@ fn gravar_id(id: &str) {
     Config::set_option(OPCAO_ID.to_owned(), id.to_owned());
 }
 
+/// IZIDESK: a ID da Estação num arquivo que qualquer sessão lê (`C:\ProgramData\IZIDESK\
+/// estacao.txt`). A janela do IZIDESK aberta numa sessão de acesso remoto não fala com o IZIDESK
+/// instalado (o IPC do motor só atende a sessão em que ele está) e mostra a ID por aqui (amostra
+/// aprovada repaginacao-v1, item 10). Só a ID, a sessão atendida e a hora; nunca a senha.
+fn gravar_estacao_publica(id: &str) {
+    let Ok(base) = std::env::var("ProgramData") else {
+        return;
+    };
+    let pasta = std::path::Path::new(&base).join("IZIDESK");
+    if std::fs::create_dir_all(&pasta).is_err() {
+        return;
+    }
+    let sessao = crate::platform::get_current_process_session_id().unwrap_or(0);
+    let corpo = format!("{id}\n{sessao}\n{}\n", agora());
+    let ao_lado = pasta.join("estacao.novo");
+    if std::fs::write(&ao_lado, corpo).is_ok() {
+        let _ = std::fs::rename(&ao_lado, pasta.join("estacao.txt"));
+    }
+}
+
 /// A mesma impressão digital que o IZIDESK 1.23 calcula: assim a Estação que já existe na
 /// Plataforma continua sendo a mesma (mesmo ID de 9 dígitos, nome, favorito e Empresa).
 fn impressao_digital() -> String {
@@ -442,6 +462,7 @@ async fn laco() {
                     trocar_em,
                     vivo_em: agora(),
                 });
+                gravar_estacao_publica(&e.id);
                 retomada_mudou = false;
                 ultima_marca = Some(Instant::now());
             }

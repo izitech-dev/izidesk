@@ -584,6 +584,22 @@ class FfiModel with ChangeNotifier {
         close();
       }
 
+      // IZIDESK Operador: "Tela capturada" (amostra aprovada repaginacao-v1, item 6).
+      if (izideskOperador) {
+        dialogManager.dismissAll();
+        izideskMostraDialogo(dialogManager,
+            icone: 'camera',
+            titulo: 'Tela capturada',
+            texto: 'A imagem da tela da ${izideskNomeDaEstacao(peerId)} está pronta.',
+            botoes: (_) => [
+                  IzBotaoDoDialogo('Cancelar', cancel),
+                  IzBotaoDoDialogo('Copiar', copyToClipboard, icone: 'copiar'),
+                  IzBotaoDoDialogo('Salvar como…', saveAs,
+                      tipo: IzTipoDeBotao.principal, icone: 'salvar'),
+                ],
+            tag: '$msgBoxType-$msgBoxTitle-$msgBoxTitle');
+        return;
+      }
       final List<Widget> buttons = [
         dialogButton('${translate('Save as')}...', onPressed: saveAs),
         dialogButton('Copy to clipboard', onPressed: copyToClipboard),
@@ -1066,6 +1082,11 @@ class FfiModel with ChangeNotifier {
         _izideskVolta(sessionId, peerId, dialogManager, true);
         return;
       }
+      // Na primeira conexão: "Não foi possível conectar"; Tentar de novo vai pelo servidor do
+      // IZIDESK (o antigo "Conectar via relay").
+      if (izideskOperador && _izideskFimDaConexao(sessionId, peerId, dialogManager, text)) {
+        return;
+      }
       showRelayHintDialog(sessionId, type, title, text, dialogManager, peerId);
     } else if (text == kMsgboxTextWaitingForImage) {
       showConnectedWaitingForImage(dialogManager, sessionId, type, title, text);
@@ -1084,6 +1105,13 @@ class FfiModel with ChangeNotifier {
           title == 'Connection Error' &&
           (hasRetry || _izideskQuedaDesde != null)) {
         _izideskVolta(sessionId, peerId, dialogManager, hasRetry);
+        return;
+      }
+      if (izideskOperador &&
+          title == 'Connection Error' &&
+          _izideskFimDaConexao(sessionId, peerId, dialogManager, text)) {
+        _reconnects = 1;
+        _offlineReconnectStartTime = null;
         return;
       }
       showMsgBox(sessionId, type, title, text, link, hasRetry, dialogManager);
@@ -1287,8 +1315,86 @@ class FfiModel with ChangeNotifier {
       izideskMostraVolta(motor);
       return;
     }
+    // IZIDESK Operador: "Conectando à X" no cartão (amostra repaginacao-v1, item 2).
+    if (izideskOperador) {
+      izideskMostraConectando(dialogManager, motor, aoCancelar: () {
+        dialogManager.dismissAll();
+        closeConnection(sessionId: sessionId);
+      });
+      return;
+    }
     dialogManager.showLoading(translate('Connecting...'),
         onCancel: closeConnection);
+  }
+
+  /// IZIDESK Operador: a conexão terminou ou não abriu, sem volta automática (amostra
+  /// repaginacao-v1, item 3). Devolve false quando o caso fica com o aviso do motor (na moldura
+  /// do Operador): uma conexão que já tinha aberto e caiu por outro motivo.
+  bool _izideskFimDaConexao(SessionID sessionId, String peerId,
+      OverlayDialogManager dialogManager, String text) {
+    final nome = izideskNomeDaEstacao(peerId);
+    void fecha() {
+      dialogManager.dismissAll();
+      closeConnection(sessionId: sessionId);
+    }
+
+    void tenta() {
+      izideskDiario('$peerId: o técnico pediu para tentar de novo (pelo servidor do IZIDESK)');
+      _reconnects = 1;
+      reconnect(dialogManager, sessionId, true);
+    }
+
+    if (text == 'Closed manually by the peer') {
+      izideskDiario('$peerId: a pessoa encerrou o atendimento');
+      izideskMostraDialogo(dialogManager,
+          icone: 'telefoneDesligado',
+          titulo: 'A pessoa encerrou o atendimento',
+          texto: 'Na $nome, a pessoa clicou em Encerrar no cartão do suporte.',
+          botoes: (_) => [IzBotaoDoDialogo('Fechar', fecha, tipo: IzTipoDeBotao.principal)],
+          tag: '$sessionId-encerrou');
+      return true;
+    }
+    if (_pi.isSet.isTrue) return false;
+    if (text == 'Remote desktop is offline' || text == 'ID does not exist') {
+      izideskDiario('$peerId: aviso "A Estação está fora do ar" ($text)');
+      izideskMostraDialogo(dialogManager,
+          icone: 'semRede',
+          ruim: true,
+          titulo: 'A Estação está fora do ar',
+          texto: 'A $nome não está ligada ao servidor do IZIDESK agora. Ela pode estar '
+              'desligada ou sem internet.',
+          botoes: (_) => [
+                IzBotaoDoDialogo('Fechar', fecha),
+                IzBotaoDoDialogo('Tentar de novo', tenta,
+                    tipo: IzTipoDeBotao.principal, icone: 'recarregar'),
+              ],
+          tag: '$sessionId-fora-do-ar');
+      return true;
+    }
+    final detalhe = _izideskTraduzDetalhe(text);
+    izideskDiario('$peerId: aviso "Não foi possível conectar" ($text)');
+    izideskMostraDialogo(dialogManager,
+        icone: 'alerta',
+        ruim: true,
+        titulo: 'Não foi possível conectar',
+        texto: 'A conexão com a $nome não abriu.',
+        extra: (_) => Builder(
+            builder: (context) => izDetalhe(IzCores.of(context), detalhe)),
+        botoes: (_) => [
+              IzBotaoDoDialogo('Fechar', fecha),
+              IzBotaoDoDialogo('Tentar de novo', tenta,
+                  tipo: IzTipoDeBotao.principal, icone: 'recarregar'),
+            ],
+        tag: '$sessionId-nao-conectou');
+    return true;
+  }
+
+  /// A frase do motor traduzida, para a linha "Detalhe" (as partes separadas por ": ").
+  String _izideskTraduzDetalhe(String text) {
+    if (text.contains(': ')) {
+      return text.split(': ').map((p) => translate(p)).join(': ');
+    }
+    return translate(text);
   }
 
   Future<void> showRelayHintDialog(
@@ -1353,9 +1459,13 @@ class FfiModel with ChangeNotifier {
     }
 
     if (waitForFirstImage.isFalse) return;
-    // IZIDESK Operador: com o cartão da volta na tela, ele fica até a primeira imagem.
+    // IZIDESK Operador: com o cartão da volta na tela, ele fica até a primeira imagem. Sem ele,
+    // "Conectado à X · Esperando a primeira imagem da tela" (amostra repaginacao-v1, item 2).
     final comCartao = izideskOperador && izideskTemVolta(parent.target?.id ?? '');
-    if (!comCartao) dialogManager.show(
+    if (izideskOperador && !comCartao) {
+      izideskMostraConectando(dialogManager, parent.target?.id ?? '',
+          imagem: true, aoCancelar: onClose, tag: '$sessionId-waiting-for-image');
+    } else if (!comCartao) dialogManager.show(
       (setState, close, context) => CustomAlertDialog(
           title: null,
           content: SelectionArea(child: msgboxContent(type, title, text)),
@@ -1866,8 +1976,21 @@ class FfiModel with ChangeNotifier {
         } else {
           if (_pi.displays.isNotEmpty) {
             // Notify to switch display
-            msgBox(sessionId, 'custom-nook-nocancel-hasclose-info', 'Prompt',
-                'display_is_plugged_out_msg', '', parent.target!.dialogManager);
+            // IZIDESK Operador: "O monitor da Estação foi desligado" (amostra repaginacao-v1).
+            if (izideskOperador) {
+              final nome = izideskNomeDaEstacao(peerId);
+              izideskMostraDialogo(parent.target!.dialogManager,
+                  icone: 'monitorDesligado',
+                  titulo: 'O monitor da Estação foi desligado',
+                  texto: 'O monitor da $nome foi desligado ou desconectado. A imagem volta '
+                      'quando ele voltar.',
+                  botoes: (fecha) =>
+                      [IzBotaoDoDialogo('Entendi', fecha, tipo: IzTipoDeBotao.principal)],
+                  tag: '$sessionId-monitor-desligado');
+            } else {
+              msgBox(sessionId, 'custom-nook-nocancel-hasclose-info', 'Prompt',
+                  'display_is_plugged_out_msg', '', parent.target!.dialogManager);
+            }
             final isPeerPrimaryDisplayValid =
                 pi.primaryDisplay == kInvalidDisplayIndex ||
                     pi.primaryDisplay >= pi.displays.length;

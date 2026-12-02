@@ -68,9 +68,11 @@ class _Estacao {
     this.quando = 0,
   });
 
+  /// O nome na tela: sempre em maiúsculas (amostra aprovada repaginacao-v1, item 4). O Windows da
+  /// Estação manda o nome do computador em minúsculas.
   String get rotulo {
-    if (apelido.trim().isNotEmpty) return apelido.trim();
-    if (nome.trim().isNotEmpty) return nome.trim();
+    if (apelido.trim().isNotEmpty) return apelido.trim().toUpperCase();
+    if (nome.trim().isNotEmpty) return nome.trim().toUpperCase();
     return _formataId(id);
   }
 
@@ -375,83 +377,75 @@ class _IzideskOperadorHomeState extends State<IzideskOperadorHome>
   }
 
   void _renomeia(_Estacao alvo) {
-    final campo =
-        TextEditingController(text: alvo.apelido.isNotEmpty ? alvo.apelido : alvo.nome);
-    gFFI.dialogManager.show((setState, close, context) {
-      void grava() {
-        var novo = campo.text.trim().toUpperCase();
-        if (novo.length > _kNomeMaximo) novo = novo.substring(0, _kNomeMaximo);
-        _relePreservandoSituacao();
-        final e = _acha(alvo.id);
-        if (e != null) {
-          this.setState(() => e.apelido = novo);
-          _grava();
+    final campo = TextEditingController(
+        text: (alvo.apelido.isNotEmpty ? alvo.apelido : alvo.nome).toUpperCase());
+    // Amostra aprovada repaginacao-v1, item 4: a moldura dos diálogos do Operador.
+    izideskMostraDialogo(
+      gFFI.dialogManager,
+      icone: 'lapis',
+      titulo: 'Renomear',
+      texto: 'Estação ${_formataId(alvo.id)}. O nome vale só neste computador de atendimento.',
+      extra: (_) => IzCampo(
+        controller: campo,
+        dica: 'Nome da Estação',
+        maximo: _kNomeMaximo,
+        maiusculas: true,
+      ),
+      botoes: (fecha) {
+        void grava() {
+          var novo = campo.text.trim().toUpperCase();
+          if (novo.length > _kNomeMaximo) novo = novo.substring(0, _kNomeMaximo);
+          _relePreservandoSituacao();
+          final e = _acha(alvo.id);
+          if (e != null) {
+            setState(() => e.apelido = novo);
+            _grava();
+          }
+          fecha();
         }
-        close();
-      }
 
-      return CustomAlertDialog(
-        title: const Text('Renomear'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-                'Estação ${_formataId(alvo.id)}. O nome vale só neste computador de atendimento.'),
-            const SizedBox(height: 12),
-            TextField(
-              controller: campo,
-              autofocus: true,
-              maxLength: _kNomeMaximo,
-              textCapitalization: TextCapitalization.characters,
-              decoration: const InputDecoration(hintText: 'Nome da Estação'),
-              onSubmitted: (_) => grava(),
-            ),
-          ],
-        ),
-        actions: [
-          dialogButton('Cancelar', onPressed: close, isOutline: true),
-          dialogButton('Salvar', onPressed: grava),
-        ],
-        onSubmit: grava,
-        onCancel: close,
-      );
-    });
+        return [
+          IzBotaoDoDialogo('Cancelar', fecha),
+          IzBotaoDoDialogo('Salvar', grava, tipo: IzTipoDeBotao.principal),
+        ];
+      },
+    );
   }
 
   void _remove(_Estacao alvo) {
-    gFFI.dialogManager.show((setState, close, context) {
-      void tira() {
-        _relePreservandoSituacao();
-        this.setState(() {
-          _estacoes.removeWhere((e) => e.id == alvo.id);
-          _miniaturas.remove(alvo.motor);
-        });
-        _grava();
-        if (alvo.motor.isNotEmpty) {
-          try {
-            final arquivo = File(izideskCaminhoDaMiniatura(alvo.motor));
-            if (arquivo.existsSync()) arquivo.deleteSync();
-          } catch (_) {
-            // A miniatura some na próxima limpeza.
+    // Amostra aprovada repaginacao-v1, item 4: apaga da lista, então o botão é vermelho.
+    izideskMostraDialogo(
+      gFFI.dialogManager,
+      icone: 'remover',
+      ruim: true,
+      titulo: 'Remover da lista',
+      texto: 'Remover ${alvo.rotulo} de Favoritos e Acessos Recentes? A última tela guardada é '
+          'apagada. A Estação continua atendível pelo ID.',
+      botoes: (fecha) {
+        void tira() {
+          _relePreservandoSituacao();
+          setState(() {
+            _estacoes.removeWhere((e) => e.id == alvo.id);
+            _miniaturas.remove(alvo.motor);
+          });
+          _grava();
+          if (alvo.motor.isNotEmpty) {
+            try {
+              final arquivo = File(izideskCaminhoDaMiniatura(alvo.motor));
+              if (arquivo.existsSync()) arquivo.deleteSync();
+            } catch (_) {
+              // A miniatura some na próxima limpeza.
+            }
           }
+          fecha();
         }
-        close();
-      }
 
-      return CustomAlertDialog(
-        title: const Text('Remover da lista'),
-        content: Text(
-            'Remover ${alvo.rotulo} de Favoritos e Acessos Recentes? A última tela guardada é apagada. '
-            'A Estação continua atendível pelo ID.'),
-        actions: [
-          dialogButton('Cancelar', onPressed: close, isOutline: true),
-          dialogButton('Remover', onPressed: tira),
-        ],
-        onSubmit: tira,
-        onCancel: close,
-      );
-    });
+        return [
+          IzBotaoDoDialogo('Cancelar', fecha),
+          IzBotaoDoDialogo('Remover', tira, tipo: IzTipoDeBotao.perigo),
+        ];
+      },
+    );
   }
 
   // ------------------------------------------------------------------ desenho

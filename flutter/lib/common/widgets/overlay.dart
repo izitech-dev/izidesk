@@ -2,6 +2,8 @@ import 'package:auto_size_text/auto_size_text.dart';
 import 'package:debounce_throttle/debounce_throttle.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/izidesk_operador_visual.dart'
+    show izideskOperador, IzCores, IzSobre, izIcone, izTexto, izQuadroDoIcone, izideskNomeDaEstacao;
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:get/get.dart';
@@ -57,6 +59,34 @@ class DraggableChatWindow extends StatelessWidget {
             height: height,
             chatModel: chatModel,
             builder: (context, onPanUpdate) {
+              // IZIDESK Operador: a janela de conversa da amostra repaginacao-v1, item 7.
+              if (izideskOperador) {
+                final c = IzCores.of(context);
+                return Container(
+                  decoration: BoxDecoration(
+                    color: c.surf,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: c.linha, width: 1),
+                    boxShadow: [
+                      BoxShadow(color: c.sombra, blurRadius: 60, offset: const Offset(0, 24))
+                    ],
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(13),
+                    child: Material(
+                      color: c.surf,
+                      child: Column(
+                        children: [
+                          CustomAppBar(
+                              onPanUpdate: onPanUpdate,
+                              appBar: _izCabecalho(context, c)),
+                          Expanded(child: ChatPage(chatModel: chatModel)),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              }
               final child = Scaffold(
                 resizeToAvoidBottomInset: false,
                 appBar: CustomAppBar(
@@ -72,6 +102,56 @@ class DraggableChatWindow extends StatelessWidget {
                       BoxDecoration(border: Border.all(color: MyTheme.border)),
                   child: child);
             });
+  }
+
+  /// IZIDESK Operador: o cabeçalho da conversa: o ícone, "Conversa" e o nome da Estação,
+  /// recolher e fechar.
+  Widget _izCabecalho(BuildContext context, IzCores c) {
+    Widget botao(String icone, String dica, VoidCallback aoTocar) => Tooltip(
+          message: dica,
+          child: IzSobre(
+            aoTocar: aoTocar,
+            builder: (sobre) => Container(
+              width: 28,
+              height: 28,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: sobre ? c.surf3 : Colors.transparent,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: izIcone(icone, 15, c.apagado),
+            ),
+          ),
+        );
+    return Container(
+      height: 46,
+      padding: const EdgeInsets.only(left: 12, right: 8),
+      decoration: BoxDecoration(
+        color: c.surf,
+        border: Border(bottom: BorderSide(color: c.linha, width: 1)),
+      ),
+      child: Row(
+        children: [
+          izQuadroDoIcone(c, 'mensagem', tamanho: 30),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Conversa', style: izTexto(13.4, c.texto, w: FontWeight.w800)),
+                Text(izideskNomeDaEstacao(chatModel.currentKey.peerId),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: izTexto(11.5, c.apagado, w: FontWeight.w600)),
+              ],
+            ),
+          ),
+          botao('minimizar', 'Recolher', chatModel.hideChatWindowOverlay),
+          botao('fechar', 'Fechar', chatModel.hideChatWindowOverlay),
+        ],
+      ),
+    );
   }
 
   Widget _buildMobileAppBar(BuildContext context) {

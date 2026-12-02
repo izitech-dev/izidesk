@@ -5,6 +5,7 @@ import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:draggable_float_widget/draggable_float_widget.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common/izidesk_operador_visual.dart' show izideskOperador;
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/desktop/pages/izidesk_cartao_suporte.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
@@ -228,10 +229,11 @@ class ChatModel with ChangeNotifier {
               _blockableOverlayState.setMiddleBlocked(true);
             }
           },
+          // IZIDESK Operador: a janela de conversa da amostra repaginacao-v1 (320 × 400).
           child: DraggableChatWindow(
               position: chatInitPos ?? chatWindowPosition,
-              width: 250,
-              height: 350,
+              width: izideskOperador ? 320 : 250,
+              height: izideskOperador ? 400 : 350,
               chatModel: this));
     });
     overlayState.insert(overlay);
