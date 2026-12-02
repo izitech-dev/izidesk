@@ -159,7 +159,9 @@ class ServerModel with ChangeNotifier {
         notifyListeners();
       }
 
-      if (desktopType == DesktopType.cm) {
+      // IZIDESK Cliente, modo vitrine: o atendimento é fictício; a janela não se esconde nem fecha
+      // por falta de conexão.
+      if (desktopType == DesktopType.cm && !izideskVitrine) {
         final res = await bind.cmCheckClientsLength(length: _clients.length);
         if (res != null) {
           debugPrint("clients not match!");
@@ -520,7 +522,7 @@ class ServerModel with ChangeNotifier {
         debugPrint("Failed to decode clientJson '$clientJson', error $e");
       }
     }
-    if (desktopType == DesktopType.cm) {
+    if (desktopType == DesktopType.cm && !izideskVitrine) {
       if (_clients.isEmpty) {
         hideCmWindow();
       } else if (!hideCm) {

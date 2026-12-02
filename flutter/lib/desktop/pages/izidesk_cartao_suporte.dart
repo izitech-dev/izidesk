@@ -136,6 +136,10 @@ Future<void> izideskCartaoMostraJanela({bool inicio = false}) async {
     final relato = izideskJanelaSolta('FLUTTER_RUNNER_WIN32_WINDOW');
     _diario('cartão${izideskVitrine ? ' (vitrine)' : ''}: janela preparada: $relato');
     bind.mainHideDock();
+    // Sem a moldura, a área útil muda: um quadro novo é desenhado antes de a janela aparecer
+    // (na medição de 02/12, a janela mostrada antes dele tinha restos do quadro anterior).
+    WidgetsBinding.instance.scheduleFrame();
+    await Future.delayed(const Duration(milliseconds: 150));
   }
   // Conexão ainda se autenticando (ou já encerrada): nada para mostrar. Sem setOpacity: ele
   // liga o modo "em camadas" da janela, que estraga a transparência.
