@@ -969,7 +969,13 @@ class FfiModel with ChangeNotifier {
     }
 
     if (type == 're-input-password') {
-      wrongPasswordDialog(sessionId, dialogManager, type, title, text);
+      // IZIDESK Operador: a senha vem da Plataforma; se a Estação a trocou, busca a atual e
+      // entra de novo antes de mostrar o aviso.
+      void avisa() => wrongPasswordDialog(sessionId, dialogManager, type, title, text);
+      if (!(izideskOperador &&
+          izideskEntraDeNovo(peerId, sessionId, aoDesistir: avisa))) {
+        avisa();
+      }
     } else if (type == 'input-2fa') {
       enter2FaDialog(sessionId, dialogManager);
     } else if (type == 'input-password') {

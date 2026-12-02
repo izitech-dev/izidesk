@@ -55,6 +55,7 @@ jobs:
             lib/desktop/pages/izidesk_operador_janela.dart \
             lib/desktop/pages/izidesk_cliente_home.dart \
             lib/desktop/pages/izidesk_cartao_suporte.dart \
+            lib/native/izidesk_janela.dart \
             lib/desktop/pages/server_page.dart \
             lib/models/server_model.dart \
             lib/models/chat_model.dart \

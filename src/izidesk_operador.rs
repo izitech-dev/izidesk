@@ -133,6 +133,29 @@ lazy_static::lazy_static! {
         Default::default();
 }
 
+/// De novo o acesso de uma Estação já aberta nesta execução, pelo ID do motor: a Estação pode ter
+/// trocado a senha (um logoff, uma troca de sessão, um reinício). Mesmo JSON de [conectar];
+/// recusa se a Plataforma devolver outro motor, para não entrar em outro computador.
+pub fn senha_de_novo(id_do_motor: &str) -> String {
+    let estacao = ESTACOES
+        .lock()
+        .ok()
+        .and_then(|mapa| mapa.get(id_do_motor).map(|(id, _)| id.clone()));
+    let Some(estacao) = estacao else {
+        return falha("Esta sessão não foi aberta pelo ID da Estação.");
+    };
+    let resposta = conectar(&estacao);
+    match serde_json::from_str::<Value>(&resposta) {
+        Ok(dados)
+            if dados["ok"].as_bool() == Some(true)
+                && dados["engineId"].as_str() != Some(id_do_motor) =>
+        {
+            falha("A Estação mudou de identificação. Conecte de novo pelo ID.")
+        }
+        _ => resposta,
+    }
+}
+
 /// "nome (269 412 961)": como a Estação aparece no nome do arquivo de uma gravação.
 pub fn rotulo_da_estacao(id_do_motor: &str) -> Option<String> {
     let mapa = ESTACOES.lock().ok()?;

@@ -7,8 +7,9 @@
 // pílula verde com o tempo; volta a abrir sozinho com mensagem nova ou pedido de voz. Se a
 // pessoa abrir pela pílula, fica aberto até ela recolher. "Encerrar suporte" pede confirmação.
 //
-// A janela tem exatamente o tamanho do cartão (ou da pílula): o cartão é medido a cada quadro e
-// a janela acompanha, presa ao canto da área de trabalho.
+// A janela é transparente, sem moldura, e tem o tamanho do cartão (ou da pílula) mais uma folga
+// em volta para a sombra: o cartão é medido a cada quadro e a janela acompanha, presa ao canto
+// da área de trabalho.
 
 import 'dart:async';
 import 'dart:math' as math;
@@ -20,6 +21,7 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/server_model.dart';
+import 'package:flutter_hbb/native/izidesk_janela.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:provider/provider.dart';
 import 'package:window_manager/window_manager.dart';
@@ -35,7 +37,9 @@ final ValueNotifier<int> izideskCartaoMensagemNova = ValueNotifier<int>(0);
 final ValueNotifier<int> izideskCartaoGravacao = ValueNotifier<int>(0);
 
 const double _kLargura = 340;
-const double _kMargem = 12;
+// A janela é transparente e maior que o cartão: esta folga em volta é onde a sombra cai. É
+// também a distância do cartão ao canto da área de trabalho (a da amostra).
+const double _kSombra = 16;
 const Duration _kRecolheEm = Duration(seconds: 10);
 
 // Cores do produto (as mesmas da janela do Cliente).
@@ -103,14 +107,20 @@ Future<void> izideskCartaoMostraJanela({bool inicio = false}) async {
   if (!_janelaPronta) {
     _janelaPronta = true;
     final opcoes = WindowOptions(
-      size: const Size(_kLargura, 300),
-      backgroundColor: Colors.white,
+      size: const Size(_kLargura + 2 * _kSombra, 300),
+      backgroundColor: Colors.transparent,
       skipTaskbar: true,
-      titleBarStyle: TitleBarStyle.hidden,
       alwaysOnTop: true,
       title: 'IZIDESK',
     );
     await windowManager.waitUntilReadyToShow(opcoes, null);
+    // Sem moldura, sem a sombra e a borda do Windows e com fundo transparente: na tela fica só
+    // o cartão (o "sem título" anterior deixava a linha reta em volta, no Windows 10).
+    await windowManager.setAsFrameless();
+    await windowManager.setHasShadow(false);
+    await windowManager.setBackgroundColor(Colors.transparent);
+    await windowManager.setResizable(false);
+    izideskTiraBordaDoWindows('FLUTTER_RUNNER_WIN32_WINDOW');
     bind.mainHideDock();
   }
   // Conexão ainda se autenticando (ou já encerrada): nada para mostrar.
@@ -126,12 +136,12 @@ Future<void> izideskCartaoMostraJanela({bool inicio = false}) async {
 }
 
 /// Prende a janela ao canto inferior direito da área de trabalho, com a área útil do tamanho do
-/// cartão. Tudo em pixels de verdade: [conteudo] é o cartão (em pontos) e [dpr] a escala desta
-/// janela; [clienteFisico] é a área útil que a janela tem agora.
+/// cartão mais a folga da sombra. Tudo em pixels de verdade: [conteudo] é o cartão com a folga
+/// (em pontos) e [dpr] a escala desta janela; [clienteFisico] é a área útil que a janela tem agora.
 ///
-/// A janela do Windows tem uma borda invisível (uns 8 pixels de cada lado) que conta no tamanho
-/// da janela mas não na área útil: dimensionar pela janela cortava o cartão. Aqui a diferença
-/// entre a janela e a área útil é medida e somada.
+/// Uma janela com moldura tem borda invisível (uns 8 pixels de cada lado) que conta no tamanho
+/// da janela mas não na área útil. A janela do cartão não tem moldura, mas a diferença entre a
+/// janela e a área útil continua medida e somada, caso o Windows ponha alguma.
 Future<void> _posiciona(Size conteudo, double dpr, Size clienteFisico) async {
   window_size.PlatformWindow? janela;
   try {
@@ -146,11 +156,11 @@ Future<void> _posiciona(Size conteudo, double dpr, Size clienteFisico) async {
   final sobraH = math.max(0.0, janela.frame.height - clienteFisico.height);
   final w = (conteudo.width * dpr).ceilToDouble() + sobraW;
   final h = (conteudo.height * dpr).ceilToDouble() + sobraH;
-  final margem = _kMargem * dpr;
+  // A janela encosta no canto; a distância visível do cartão ao canto é a folga da sombra.
   await windowManager.setBounds(
     Rect.fromLTWH(
-      tela.visibleFrame.right - w - margem,
-      tela.visibleFrame.bottom - h - margem,
+      tela.visibleFrame.right - w,
+      tela.visibleFrame.bottom - h,
       w,
       h,
     ),
@@ -326,10 +336,11 @@ class _IzideskCartaoDeSuporteState extends State<IzideskCartaoDeSuporte>
       }
       _ajustaJanela();
       final conteudo = _aberto
-          ? _cartao(lista, chamando, chat)
-          : _pilula(lista.first);
+          ? _moldura(_cartao(lista, chamando, chat), raio: 14)
+          : _moldura(_pilula(lista.first), raio: 21);
+      // A janela é transparente: o que pinta o fundo é a moldura do cartão.
       return Material(
-        color: Colors.white,
+        type: MaterialType.transparency,
         child: OverflowBox(
           alignment: Alignment.topLeft,
           minWidth: 0,
@@ -343,6 +354,28 @@ class _IzideskCartaoDeSuporteState extends State<IzideskCartaoDeSuporte>
   }
 
   // ---------------------------------------------------------------- partes
+
+  /// O cartão (ou a pílula) como na amostra: fundo branco, canto arredondado, contorno fino e
+  /// sombra. A folga [_kSombra] em volta é transparente; a sombra é a que cabe nela sem corte.
+  Widget _moldura(Widget filho, {required double raio}) {
+    final canto = BorderRadius.circular(raio);
+    return Padding(
+      padding: const EdgeInsets.all(_kSombra),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: canto,
+          boxShadow: const [
+            // O contorno de 1 pixel da amostra.
+            BoxShadow(color: Color(0x240F172A), spreadRadius: 1),
+            BoxShadow(color: Color(0x4D06111D), blurRadius: 12, offset: Offset(0, 4)),
+          ],
+        ),
+        // O véu do "Encerrar o suporte?" também respeita o canto.
+        child: ClipRRect(borderRadius: canto, child: filho),
+      ),
+    );
+  }
 
   Widget _ponto({double tamanho = 10}) {
     return SizedBox(
@@ -432,7 +465,6 @@ class _IzideskCartaoDeSuporteState extends State<IzideskCartaoDeSuporte>
       builder: (sobre) => Container(
         height: 42,
         padding: const EdgeInsets.only(left: 14, right: 7),
-        color: Colors.white,
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [

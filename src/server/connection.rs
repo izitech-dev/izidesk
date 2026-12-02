@@ -2660,6 +2660,19 @@ impl Connection {
                     return true;
                 }
             }
+            // IZIDESK Cliente: a senha anterior vale até a Plataforma confirmar a nova. É na
+            // Plataforma que o Operador pega a senha, e ela pode ainda estar com a anterior.
+            #[cfg(windows)]
+            if let Some((anterior, sal_anterior)) = crate::izidesk_plataforma::senha_anterior() {
+                if sal_anterior == local_salt
+                    && local_permanent_password_storage_is_usable_for_auth(&anterior, &sal_anterior)
+                    && self.validate_password_storage(&anterior)
+                {
+                    self.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::PermanentPassword);
+                    log::info!("IZIDESK: entrada com a senha anterior (a nova ainda não foi confirmada)");
+                    return true;
+                }
+            }
         }
         false
     }

@@ -326,6 +326,43 @@ final Map<String, String> izideskAbaQuePediu = {};
 /// As sessões (ID do motor) que estão sendo gravadas agora: a aba mostra o selo REC.
 final ValueNotifier<Set<String>> izideskSessoesGravando = ValueNotifier<Set<String>>({});
 
+/// As tentativas de entrar de novo com a senha atual, por motor (ver [izideskEntraDeNovo]).
+final Map<String, List<DateTime>> _izideskTentativasDeSenha = {};
+
+/// A Estação respondeu "Senha incorreta" a uma sessão: ela trocou a senha (um logoff, uma troca de
+/// sessão, um reinício) e o Operador ainda tinha a anterior. Pergunta a senha atual à Plataforma e
+/// entra de novo, sem aviso: até duas vezes a cada dois minutos, com uma pausa para a senha nova
+/// da Estação chegar à Plataforma. Devolve false quando não há mais o que tentar (o aviso normal
+/// aparece); [aoDesistir] é chamado se a Plataforma não devolver a senha.
+bool izideskEntraDeNovo(String motor, SessionID sessionId,
+    {required VoidCallback aoDesistir}) {
+  final agora = DateTime.now();
+  final tentativas = _izideskTentativasDeSenha.putIfAbsent(motor, () => [])
+    ..removeWhere((t) => agora.difference(t) > const Duration(minutes: 2));
+  if (tentativas.length >= 2) return false;
+  tentativas.add(agora);
+  final pausa = Duration(seconds: tentativas.length == 1 ? 2 : 6);
+  Future.delayed(pausa, () async {
+    var senha = '';
+    try {
+      final r = jsonDecode(await bind.mainGetCommon(
+          key: 'izidesk-operador-senha-de-novo:$motor'));
+      if (r is Map && r['ok'] == true) senha = (r['password'] ?? '').toString();
+    } catch (_) {}
+    if (senha.isEmpty) {
+      aoDesistir();
+      return;
+    }
+    bind.sessionLogin(
+        sessionId: sessionId,
+        osUsername: '',
+        osPassword: '',
+        password: senha,
+        remember: false);
+  });
+  return true;
+}
+
 /// A gravação que acabou de ser salva (o caminho completo): o aviso "Gravação salva".
 final ValueNotifier<String?> izideskGravacaoSalva = ValueNotifier<String?>(null);
 Timer? _izideskSomeOAviso;

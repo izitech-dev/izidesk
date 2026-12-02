@@ -2797,6 +2797,9 @@ pub fn main_get_common(key: String) -> String {
             if let Some(id) = key.strip_prefix("izidesk-operador-conectar:") {
                 return crate::izidesk_operador::conectar(id);
             }
+            if let Some(motor) = key.strip_prefix("izidesk-operador-senha-de-novo:") {
+                return crate::izidesk_operador::senha_de_novo(motor);
+            }
             if let Some(ids) = key.strip_prefix("izidesk-operador-situacao:") {
                 return crate::izidesk_operador::situacao(ids);
             }
