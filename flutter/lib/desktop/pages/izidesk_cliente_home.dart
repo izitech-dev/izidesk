@@ -193,12 +193,13 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
   Future<void> _atualizar() async {
     _tique++;
     // O técnico pediu a instalação pelo Operador (amostra teste7-v1): a janela acompanha, com o
-    // mesmo cartão do botão Instalar.
-    if (_fase.isEmpty && !_instalado) {
+    // mesmo cartão do botão Instalar. Também quando o cartão ainda mostra o "não deu" de antes
+    // (a pessoa clicou em Não e o técnico pediu de novo).
+    if ((_fase.isEmpty || _fase == 'erro') && !_instalado) {
       try {
         final estado = await bind.mainGetCommon(key: 'izidesk-install-state');
         if (mounted &&
-            _fase.isEmpty &&
+            (_fase.isEmpty || _fase == 'erro') &&
             (estado == 'esperando-sim' || estado == 'running')) {
           _acompanharInstalacao();
         }
@@ -373,7 +374,9 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
         t.cancel();
         return;
       }
-      final esperando = estado == 'esperando-sim';
+      // A faixa "Clique em Sim" e os passos parados são da instalação pedida pelo suporte; quem
+      // instala pelo próprio botão vê o cartão de sempre.
+      final esperando = estado == 'esperando-sim' && _pedidoPeloSuporte;
       if (esperando != _esperandoSim && _fase == 'instalando') {
         setState(() => _esperandoSim = esperando);
       }

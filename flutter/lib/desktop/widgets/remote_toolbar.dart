@@ -3310,6 +3310,9 @@ class _IzInstalarMenu extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Refaz o botão a cada informação da Estação e a cada mudança de permissão (o teclado
+    // liberado, a Estação que volta instalada na mesma aba).
+    Provider.of<FfiModel>(context);
     return Obx(() {
       // Lido para o botão aparecer quando a Estação responde (e sumir quando ela volta instalada).
       ffi.ffiModel.pi.isSet.value;

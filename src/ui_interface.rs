@@ -127,9 +127,11 @@ pub fn install_me(_options: String, _path: String, _silent: bool, _debug: bool) 
             return;
         }
         crate::izidesk::set_install_state("done");
-        // Dá tempo de a janela mostrar "Instalado com sucesso" e de o Operador saber que terminou
-        // (o andamento vai a cada segundo) antes de sair.
-        std::thread::sleep(std::time::Duration::from_millis(2500));
+        // Dá tempo de a janela mostrar "Instalado com sucesso" antes de sair. Não pode passar
+        // disso: a versão instalada abre ~2 s depois e, achando esta janela ainda aberta, só a
+        // traria para a frente e sairia. O Operador não depende do "feito": a queda durante a
+        // instalação já é a volta pela versão instalada.
+        std::thread::sleep(std::time::Duration::from_millis(1500));
         std::process::exit(0);
     });
 }

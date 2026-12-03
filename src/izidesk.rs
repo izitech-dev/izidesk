@@ -15,7 +15,7 @@
 
 use hbb_common::{log, tokio};
 use std::sync::{
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Mutex,
 };
 
@@ -32,6 +32,10 @@ lazy_static::lazy_static! {
 /// Cada instalação começada ganha um número: o Operador vê o andamento de novo mesmo quando dois
 /// pedidos seguidos dão no mesmo estado.
 static GERACAO_DA_INSTALACAO: AtomicU64 = AtomicU64::new(0);
+
+/// A Estação está conferindo a conta do administrador para uma instalação pedida pelo suporte
+/// (antes de a janela do Windows aparecer): um segundo pedido nesse meio-tempo é recusado.
+static CONFERINDO_A_CONTA: AtomicBool = AtomicBool::new(false);
 
 /// O número da compilação deste programa (o último número da versão 2.0.0.N).
 pub fn compilacao() -> u32 {
@@ -150,6 +154,11 @@ pub fn origem_da_instalacao() -> String {
 
 /// Uma instalação em andamento (ou terminada, com o programa saindo).
 pub fn instalacao_em_andamento() -> bool {
+    CONFERINDO_A_CONTA.load(Ordering::SeqCst) || instalacao_na_janela_do_windows()
+}
+
+/// A instalação já chegou à janela do Windows (esperando o Sim, instalando, ou terminada).
+pub fn instalacao_na_janela_do_windows() -> bool {
     matches!(install_state().as_str(), "esperando-sim" | "running" | "done")
 }
 
@@ -172,8 +181,13 @@ pub fn autorizado() {
 }
 
 /// O andamento para o Operador: (estado, erro, geração), no vocabulário de `IzideskInstalacao`.
-/// None quando não há nada a contar.
+/// None quando não há nada a contar. Só conta instalação de verdade (geração > 0): o "reparar o
+/// serviço" da versão instalada também usa o estado, e não é instalação.
 pub fn relato_da_instalacao() -> Option<(String, String, u64)> {
+    let geracao = GERACAO_DA_INSTALACAO.load(Ordering::SeqCst);
+    if geracao == 0 {
+        return None;
+    }
     let estado = match install_state().as_str() {
         "esperando-sim" => "esperando-sim",
         "running" => "instalando",
@@ -185,11 +199,7 @@ pub fn relato_da_instalacao() -> Option<(String, String, u64)> {
     if estado.is_empty() {
         return None;
     }
-    Some((
-        estado.to_owned(),
-        texto(&ERRO_DA_INSTALACAO),
-        GERACAO_DA_INSTALACAO.load(Ordering::SeqCst),
-    ))
+    Some((estado.to_owned(), texto(&ERRO_DA_INSTALACAO), geracao))
 }
 
 /// A instalação pedida pelo suporte não andou antes de começar (a conta não serve): o Operador
@@ -231,10 +241,32 @@ pub fn instalar_pelo_suporte(conexao: i32, usuario: String, senha: String) {
         );
         return;
     }
+    // Reserva a instalação já aqui: conferir a conta pode levar segundos (o controlador do
+    // domínio), e um segundo pedido nesse meio-tempo abriria outra instalação.
+    if CONFERINDO_A_CONTA
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        crate::izidesk_diario::estacao(&format!(
+            "conexão #{conexao}: o suporte pediu a instalação, mas a Estação ainda confere a conta do pedido anterior"
+        ));
+        return;
+    }
     crate::izidesk_diario::estacao(&format!(
         "conexão #{conexao}: o suporte pediu a instalação do IZIDESK com a conta de administrador {usuario}"
     ));
     std::thread::spawn(move || instala_com_a_conta(usuario, senha));
+}
+
+/// Desliga a reserva de `CONFERINDO_A_CONTA` em qualquer saída de `instala_com_a_conta`.
+#[cfg(windows)]
+struct FimDaConferencia;
+
+#[cfg(windows)]
+impl Drop for FimDaConferencia {
+    fn drop(&mut self) {
+        CONFERINDO_A_CONTA.store(false, Ordering::SeqCst);
+    }
 }
 
 /// A instalação com a conta do administrador: confere a conta, roda este programa com ela
@@ -242,6 +274,7 @@ pub fn instalar_pelo_suporte(conexao: i32, usuario: String, senha: String) {
 #[cfg(windows)]
 fn instala_com_a_conta(usuario: String, senha: String) {
     use crate::platform::windows as w;
+    let mut conferindo = Some(FimDaConferencia);
     let conta = match w::izidesk_confere_conta(&usuario, &senha) {
         Ok(conta) => conta,
         Err(e) => {
@@ -253,6 +286,13 @@ fn instala_com_a_conta(usuario: String, senha: String) {
             return;
         }
     };
+    // Enquanto a conta era conferida, a pessoa pode ter clicado em Instalar na janela do Cliente.
+    if instalacao_na_janela_do_windows() {
+        crate::izidesk_diario::estacao(
+            "a instalação com a conta não seguiu: já há uma instalação em andamento",
+        );
+        return;
+    }
     let (Ok(exe), config) = (std::env::current_exe(), hbb_common::config::Config::file()) else {
         nao_andou("");
         return;
@@ -261,6 +301,8 @@ fn instala_com_a_conta(usuario: String, senha: String) {
         log::warn!("IZIDESK: não liberou a pasta do programa para a conta do administrador: {e}");
     }
     comeca_instalacao("suporte");
+    // Daqui em diante o estado ("esperando-sim") já segura um segundo pedido.
+    drop(conferindo.take());
     // A janela do Windows aparece para a conta do administrador, em outro processo: a instalação
     // começou quando o programa instalado aparece na pasta.
     std::thread::spawn(|| {
@@ -273,17 +315,25 @@ fn instala_com_a_conta(usuario: String, senha: String) {
             std::thread::sleep(std::time::Duration::from_millis(500));
         }
     });
-    let arg = format!("--izidesk-instala-pelo-suporte \"{}\"", config.to_string_lossy());
-    match w::izidesk_roda_com_a_conta(&conta, &senha, &exe.to_string_lossy(), &arg, true) {
+    // O número deste processo vai junto: o lote da instalação fecha os IZIDESK abertos, menos o
+    // auxiliar e este portátil, que segura o atendimento.
+    let arg = format!(
+        "--izidesk-instala-pelo-suporte \"{}\" {}",
+        config.to_string_lossy(),
+        std::process::id()
+    );
+    // A senha é entregue e zerada na hora: não fica na memória durante a espera.
+    match w::izidesk_roda_com_a_conta(&conta, senha, &exe.to_string_lossy(), &arg, true) {
         Ok(0) => {
             crate::izidesk_diario::estacao(&format!(
                 "IZIDESK instalado com a conta de administrador {usuario}; abrindo a versão instalada"
             ));
             set_install_state("done");
+            // A mesma espera do Instalar da janela do Cliente. A versão instalada abre depois
+            // (o comando espera 2 s): com este portátil ainda aberto, ela só traria a janela dele
+            // para a frente e sairia.
+            std::thread::sleep(std::time::Duration::from_millis(1500));
             w::izidesk_abre_a_instalada();
-            // Dá tempo de o Operador saber que terminou (o andamento vai a cada segundo) e de a
-            // janela mostrar "Instalado com sucesso" antes de sair.
-            std::thread::sleep(std::time::Duration::from_millis(2500));
             std::process::exit(0);
         }
         Ok(2) => {
@@ -306,15 +356,18 @@ fn instala_com_a_conta(usuario: String, senha: String) {
     }
 }
 
-/// `--izidesk-instala-pelo-suporte <configuração>`: este programa, rodando com a conta do
-/// administrador, instala o IZIDESK importando a configuração do usuário do portátil. Sai com 0
-/// (instalou), 2 (a janela do Windows foi recusada) ou 1 (não deu).
+/// `--izidesk-instala-pelo-suporte <configuração> <processo do portátil>`: este programa, rodando
+/// com a conta do administrador, instala o IZIDESK importando a configuração do usuário do
+/// portátil, sem fechar o portátil (é ele que segura o atendimento). Sai com 0 (instalou), 2 (a
+/// janela do Windows foi recusada) ou 1 (não deu).
 #[cfg(windows)]
-pub fn instala_como_administrador(config: &str) -> i32 {
+pub fn instala_como_administrador(config: &str, pid_do_portatil: Option<u32>) -> i32 {
     if !hbb_common::config::is_incoming_only() {
         return 1;
     }
-    if let Err(e) = crate::platform::windows::izidesk_prepara_instalacao_pelo_suporte(config) {
+    if let Err(e) =
+        crate::platform::windows::izidesk_prepara_instalacao_pelo_suporte(config, pid_do_portatil)
+    {
         log::error!("IZIDESK: instalação pelo suporte: {e}");
         return 1;
     }

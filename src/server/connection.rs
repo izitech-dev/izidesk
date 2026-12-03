@@ -4439,11 +4439,19 @@ impl Connection {
                                     self.inner.id()
                                 ));
                             } else {
+                                // Já na janela do Windows (esperando o Sim ou instalando): o
+                                // pedido repetido não começa outra, e esta conexão recebe de novo
+                                // o andamento, para o Operador voltar a acompanhar.
+                                let ja_na_janela =
+                                    crate::izidesk::instalacao_na_janela_do_windows();
                                 crate::izidesk::instalar_pelo_suporte(
                                     self.inner.id(),
                                     pedido.usuario.trim().to_owned(),
                                     pedido.senha,
                                 );
+                                if ja_na_janela {
+                                    self.izidesk_instalacao_enviada = Some(String::new());
+                                }
                             }
                         }
                     }
@@ -5078,6 +5086,24 @@ impl Connection {
         } else {
             err = "No need to elevate".to_string();
             if !crate::platform::is_installed() && !portable_client::running() {
+                // IZIDESK (amostra teste7-v1): com a conta do administrador, o Windows confere a
+                // conta antes (num domínio pode levar segundos): fora do laço da conexão, para a
+                // imagem não parar. A resposta chega do mesmo jeito.
+                if matches!(para, portable_client::StartPara::Logon(..)) {
+                    let mut inner = self.inner.clone();
+                    std::thread::spawn(move || {
+                        let err = portable_client::start_portable_service(para)
+                            .err()
+                            .map_or("".to_string(), |e| e.to_string());
+                        let mut misc = Misc::new();
+                        misc.set_elevation_response(err);
+                        let mut msg = Message::new();
+                        msg.set_misc(misc);
+                        inner.send(Arc::new(msg));
+                    });
+                    self.update_auto_disconnect_timer();
+                    return;
+                }
                 err = portable_client::start_portable_service(para)
                     .err()
                     .map_or("".to_string(), |e| e.to_string());

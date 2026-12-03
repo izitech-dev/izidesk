@@ -2555,7 +2555,18 @@ fn get_before_uninstall(kill_self: bool) -> ResultType<String> {
     let filter = if kill_self {
         "".to_string()
     } else {
-        format!(" /FI \"PID ne {}\"", get_current_pid())
+        // IZIDESK: na instalação pedida pelo suporte com a conta do administrador, este é o
+        // auxiliar; o portátil que segura o atendimento também fica (os /FI valem juntos).
+        let portatil = IZIDESK_PID_DO_PORTATIL.load(Ordering::SeqCst);
+        if portatil != 0 {
+            format!(
+                " /FI \"PID ne {}\" /FI \"PID ne {}\"",
+                get_current_pid(),
+                portatil
+            )
+        } else {
+            format!(" /FI \"PID ne {}\"", get_current_pid())
+        }
     };
     Ok(format!(
         "
@@ -3824,15 +3835,34 @@ fn izidesk_formas_da_conta(escrito: &str) -> Vec<(Option<String>, String)> {
     formas
 }
 
+/// IZIDESK: apaga da memória uma cópia da senha (o compilador não pode pular a escrita).
+fn izidesk_zera(buf: &mut [u16]) {
+    for c in buf.iter_mut() {
+        unsafe { std::ptr::write_volatile(c, 0) };
+    }
+}
+
+/// IZIDESK: apaga da memória o texto da senha antes de devolvê-lo ao sistema.
+fn izidesk_zera_texto(texto: &mut String) {
+    // Zeros continuam sendo texto válido.
+    for b in unsafe { texto.as_bytes_mut() }.iter_mut() {
+        unsafe { std::ptr::write_volatile(b, 0) };
+    }
+}
+
 /// IZIDESK: confere a conta que o técnico informou: o Windows aceita o usuário e a senha, e a
 /// conta é administradora deste computador. A senha não é gravada nem escrita em registro.
+/// Com `usuario` sozinho há duas formas (este computador e o domínio): a recusa de uma não
+/// impede a outra, e no fim vale o motivo que mais ajuda o técnico.
 pub fn izidesk_confere_conta(escrito: &str, senha: &str) -> Result<IzideskConta, IzideskErroDaConta> {
     if escrito.trim().is_empty() || senha.is_empty() {
         return Err(IzideskErroDaConta::Senha);
     }
-    let wsenha = wide_string(senha);
+    let mut wsenha = wide_string(senha);
     let mut erro = IzideskErroDaConta::Senha;
-    for (dominio, usuario) in izidesk_formas_da_conta(escrito) {
+    let mut entrou_sem_ser_admin = false;
+    let mut resultado = None;
+    for (i, (dominio, usuario)) in izidesk_formas_da_conta(escrito).into_iter().enumerate() {
         if usuario.is_empty() {
             continue;
         }
@@ -3850,9 +3880,12 @@ pub fn izidesk_confere_conta(escrito: &str, senha: &str) -> Result<IzideskConta,
             )
         };
         if entrou == FALSE {
-            erro = IzideskErroDaConta::do_erro_do_windows(unsafe { GetLastError() });
-            if erro != IzideskErroDaConta::Senha {
-                break;
+            let este = IzideskErroDaConta::do_erro_do_windows(unsafe { GetLastError() });
+            // Sem contato com o domínio (1311) ou domínio desconhecido (1355) não desmente o
+            // motivo da forma anterior (por exemplo, a senha recusada na conta deste computador).
+            let sem_dominio = matches!(este, IzideskErroDaConta::Outro(1311) | IzideskErroDaConta::Outro(1355));
+            if !(sem_dominio && i > 0) {
+                erro = este;
             }
             continue;
         }
@@ -3861,19 +3894,29 @@ pub fn izidesk_confere_conta(escrito: &str, senha: &str) -> Result<IzideskConta,
         let admin = is_user_token_admin(token).unwrap_or(false);
         unsafe { CloseHandle(token) };
         if !admin {
-            return Err(IzideskErroDaConta::NaoAdmin);
+            // Uma conta deste computador com o mesmo nome, que não é administradora: a do
+            // domínio ainda pode ser.
+            entrou_sem_ser_admin = true;
+            continue;
         }
-        return Ok(IzideskConta { dominio, usuario });
+        resultado = Some(IzideskConta { dominio, usuario });
+        break;
     }
-    Err(erro)
+    izidesk_zera(&mut wsenha);
+    match resultado {
+        Some(conta) => Ok(conta),
+        None if entrou_sem_ser_admin => Err(IzideskErroDaConta::NaoAdmin),
+        None => Err(erro),
+    }
 }
 
 /// IZIDESK: roda [exe] com a conta conferida e, com [espera], espera ele terminar e devolve o
 /// código de saída. A janela do Windows que pede permissão (Controle de Conta de Usuário) aparece
-/// na tela da pessoa, que só clica em Sim.
+/// na tela da pessoa, que só clica em Sim. A [senha] é apagada da memória assim que o Windows a
+/// recebe, antes da espera.
 pub fn izidesk_roda_com_a_conta(
     conta: &IzideskConta,
-    senha: &str,
+    mut senha: String,
     exe: &str,
     arg: &str,
     espera: bool,
@@ -3882,7 +3925,14 @@ pub fn izidesk_roda_com_a_conta(
     unsafe {
         let wusuario = wide_string(&conta.usuario);
         let wdominio = conta.dominio.as_deref().map(wide_string);
-        let wsenha = wide_string(senha);
+        let mut wsenha = wide_string(&senha);
+        izidesk_zera_texto(&mut senha);
+        // A pasta atual do processo novo: a do programa, que a conta do administrador lê (o
+        // portátil foi aberto, em geral, dentro do perfil da pessoa, que ela não lê).
+        let wpasta = Path::new(exe)
+            .parent()
+            .filter(|p| p.is_absolute())
+            .map(|p| wide_string(&p.to_string_lossy()));
         let cmd = if arg.is_empty() {
             format!("\"{}\"", exe)
         } else {
@@ -3896,22 +3946,23 @@ pub fn izidesk_roda_com_a_conta(
         si.dwFlags = STARTF_USESHOWWINDOW;
         let mut pi: PROCESS_INFORMATION = mem::zeroed();
         let wexe = wide_string(exe);
-        if FALSE
-            == CreateProcessWithLogonW(
-                wusuario.as_ptr(),
-                wdominio.as_ref().map_or(std::ptr::null(), |d| d.as_ptr()),
-                wsenha.as_ptr(),
-                LOGON_WITH_PROFILE,
-                wexe.as_ptr(),
-                wcmd.as_mut_ptr(),
-                CREATE_UNICODE_ENVIRONMENT,
-                NULL,
-                NULL as _,
-                &mut si as *mut STARTUPINFOW,
-                &mut pi as *mut PROCESS_INFORMATION,
-            )
-        {
-            return Err(IzideskErroDaConta::do_erro_do_windows(GetLastError()));
+        let criou = CreateProcessWithLogonW(
+            wusuario.as_ptr(),
+            wdominio.as_ref().map_or(std::ptr::null(), |d| d.as_ptr()),
+            wsenha.as_ptr(),
+            LOGON_WITH_PROFILE,
+            wexe.as_ptr(),
+            wcmd.as_mut_ptr(),
+            CREATE_UNICODE_ENVIRONMENT,
+            NULL,
+            wpasta.as_ref().map_or(std::ptr::null(), |p| p.as_ptr()),
+            &mut si as *mut STARTUPINFOW,
+            &mut pi as *mut PROCESS_INFORMATION,
+        );
+        let erro_do_windows = GetLastError();
+        izidesk_zera(&mut wsenha);
+        if criou == FALSE {
+            return Err(IzideskErroDaConta::do_erro_do_windows(erro_do_windows));
         }
         CloseHandle(pi.hThread);
         let mut codigo: DWORD = 0;
@@ -3930,7 +3981,8 @@ pub fn create_process_with_logon(user: &str, pwd: &str, exe: &str, arg: &str) ->
     // IZIDESK (amostra teste7-v1): a conta é conferida antes (usuário nas quatro formas, senha e
     // se é administradora), e a resposta vai em português para o Operador.
     let conta = izidesk_confere_conta(user, pwd).map_err(|e| anyhow!(e.texto()))?;
-    izidesk_roda_com_a_conta(&conta, pwd, exe, arg, false).map_err(|e| anyhow!(e.texto()))?;
+    izidesk_roda_com_a_conta(&conta, pwd.to_owned(), exe, arg, false)
+        .map_err(|e| anyhow!(e.texto()))?;
     Ok(())
 }
 
@@ -3940,10 +3992,18 @@ lazy_static::lazy_static! {
     static ref IZIDESK_CONFIG_DA_INSTALACAO: Mutex<Option<String>> = Mutex::new(None);
 }
 
+/// IZIDESK: o processo do IZIDESK portátil que pediu a instalação com a conta do administrador
+/// (0 = nenhum). O lote da instalação não o fecha: é ele que segura o atendimento.
+static IZIDESK_PID_DO_PORTATIL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 /// IZIDESK: a instalação pedida pelo suporte, rodando com a conta do administrador: importa a
-/// configuração do usuário do portátil ([config]) e não abre janela nem bandeja como o
-/// administrador (quem abre a versão instalada é o portátil, na conta da pessoa).
-pub fn izidesk_prepara_instalacao_pelo_suporte(config: &str) -> ResultType<()> {
+/// configuração do usuário do portátil ([config]), não fecha o portátil ([pid_do_portatil]) e
+/// não abre janela nem bandeja como o administrador (quem abre a versão instalada é o portátil,
+/// na conta da pessoa).
+pub fn izidesk_prepara_instalacao_pelo_suporte(
+    config: &str,
+    pid_do_portatil: Option<u32>,
+) -> ResultType<()> {
     validate_install_value(config)?;
     // Só confere a forma: a conta do administrador (token filtrado) pode não enxergar a pasta da
     // pessoa; quem lê o arquivo é o serviço, como sistema, durante a instalação.
@@ -3952,6 +4012,9 @@ pub fn izidesk_prepara_instalacao_pelo_suporte(config: &str) -> ResultType<()> {
     }
     if let Ok(mut c) = IZIDESK_CONFIG_DA_INSTALACAO.lock() {
         *c = Some(config.to_owned());
+    }
+    if let Some(pid) = pid_do_portatil.filter(|p| *p != 0 && *p != std::process::id()) {
+        IZIDESK_PID_DO_PORTATIL.store(pid, Ordering::SeqCst);
     }
     Ok(())
 }

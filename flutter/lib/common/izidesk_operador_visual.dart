@@ -339,16 +339,28 @@ void izideskEsqueceTentativasDeSenha(String motor) {
 /// entra de novo, sem aviso: até duas vezes a cada dois minutos, com uma pausa para a senha nova
 /// da Estação chegar à Plataforma. Devolve false quando não há mais o que tentar (o aviso normal
 /// aparece); [aoDesistir] é chamado se a Plataforma não devolver a senha.
+///
+/// [voltandoDaInstalacao]: a Estação acabou de ser instalada e nasceu com senha nova, que leva um
+/// tempo para chegar à Plataforma (amostra teste7-v1). Aí as buscas não têm limite de vezes (a
+/// volta tem o prazo dela), mas vão a cada 12 segundos: a Estação recusa por 1 minuto quem erra a
+/// senha 7 vezes no mesmo minuto.
 bool izideskEntraDeNovo(String motor, SessionID sessionId,
-    {required VoidCallback aoDesistir}) {
+    {required VoidCallback aoDesistir, bool voltandoDaInstalacao = false}) {
   final agora = DateTime.now();
-  final tentativas = _izideskTentativasDeSenha.putIfAbsent(motor, () => [])
-    ..removeWhere((t) => agora.difference(t) > const Duration(minutes: 2));
-  if (tentativas.length >= 2) return false;
-  tentativas.add(agora);
-  izideskDiario('${_izNomeDaEstacao(motor)}: a Estação recusou a senha; buscando a atual na '
-      'Plataforma (vez ${tentativas.length} de 2)');
-  final pausa = Duration(seconds: tentativas.length == 1 ? 2 : 6);
+  final Duration pausa;
+  if (voltandoDaInstalacao) {
+    izideskDiario('${_izNomeDaEstacao(motor)}: a versão instalada recusou a senha; buscando a '
+        'nova na Plataforma');
+    pausa = const Duration(seconds: 12);
+  } else {
+    final tentativas = _izideskTentativasDeSenha.putIfAbsent(motor, () => [])
+      ..removeWhere((t) => agora.difference(t) > const Duration(minutes: 2));
+    if (tentativas.length >= 2) return false;
+    tentativas.add(agora);
+    izideskDiario('${_izNomeDaEstacao(motor)}: a Estação recusou a senha; buscando a atual na '
+        'Plataforma (vez ${tentativas.length} de 2)');
+    pausa = Duration(seconds: tentativas.length == 1 ? 2 : 6);
+  }
   Future.delayed(pausa, () async {
     var senha = '';
     try {
@@ -1718,6 +1730,7 @@ Future<void> izideskAvisoFinal(
   final desde = izideskVoltas.value[motor]?.desde;
   _izideskTiraVolta(motor);
   // A volta pela versão instalada também desiste aqui (amostra teste7-v1).
+  final daInstalacao = izideskInstalacoes.value[motor]?.etapa == 'voltando';
   izideskEsqueceInstalacao(motor);
   _izideskTrocandoPara.remove(motor);
   _izideskSaiu.remove(motor);
@@ -1741,8 +1754,11 @@ Future<void> izideskAvisoFinal(
         texto: daSenha
             ? 'O IZIDESK buscou a senha atual da $nome na Plataforma duas vezes e a Estação '
                 'recusou. Feche esta aba e conecte de novo pelo ID.'
-            : '$nome parou de responder e o IZIDESK tentou voltar por 1 minuto. Ela pode ter '
-                'sido desligada ou ficado sem internet.',
+            : daInstalacao
+                ? '$nome parou de responder e o IZIDESK tentou voltar por 2 minutos, depois da '
+                    'instalação. Ela pode ter sido desligada ou ficado sem internet.'
+                : '$nome parou de responder e o IZIDESK tentou voltar por 1 minuto. Ela pode ter '
+                    'sido desligada ou ficado sem internet.',
         aoFechar: () => close(false),
         aoTentar: () => close(true),
       ),

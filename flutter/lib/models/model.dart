@@ -1040,8 +1040,9 @@ class FfiModel with ChangeNotifier {
       // entra de novo antes de mostrar o aviso.
       if (izideskOperador) {
         // Voltando pela versão instalada (amostra teste7-v1): ela nasce com senha nova, que leva
-        // alguns segundos para chegar à Plataforma; as buscas seguem até o fim do prazo da volta.
-        if (izideskVoltandoDaInstalacao(peerId)) izideskEsqueceTentativasDeSenha(peerId);
+        // alguns segundos para chegar à Plataforma; as buscas seguem até o fim do prazo da volta,
+        // num ritmo que a Estação aceita.
+        final voltandoDaInstalacao = izideskVoltandoDaInstalacao(peerId);
         // Sem a senha atual depois de duas buscas: "A senha não foi aceita".
         void desiste() {
           izideskAvisoFinal(dialogManager,
@@ -1056,7 +1057,8 @@ class FfiModel with ChangeNotifier {
               });
         }
 
-        if (!izideskEntraDeNovo(peerId, sessionId, aoDesistir: desiste)) {
+        if (!izideskEntraDeNovo(peerId, sessionId,
+            aoDesistir: desiste, voltandoDaInstalacao: voltandoDaInstalacao)) {
           desiste();
         }
       } else {
@@ -1140,8 +1142,9 @@ class FfiModel with ChangeNotifier {
           izideskTemVolta(peerId) &&
           text != 'Closed manually by the peer';
       // A instalação pela barra (amostra teste7-v1): o portátil fecha ao terminar e a conexão
-      // cai; a volta é pela versão instalada.
-      final instalando = izideskOperador && izideskInstalando(peerId);
+      // cai; a volta é pela versão instalada. Só depois do Sim: antes dele, uma queda é como
+      // qualquer outra.
+      final instalando = izideskOperador && izideskInstalacaoAndando(peerId);
       if (izideskOperador &&
           title == 'Connection Error' &&
           (hasRetry || _izideskQuedaDesde != null || postoAbrindo || instalando)) {
@@ -1175,8 +1178,14 @@ class FfiModel with ChangeNotifier {
     _timer = null;
     // A conexão caiu durante a instalação pela barra (amostra teste7-v1): a Estação está voltando
     // pela versão instalada, que leva mais tempo (serviço novo, senha nova): 2 minutos.
-    final instalando = izideskInstalando(peerId);
-    if (instalando) izideskMarcaVoltandoDaInstalacao(peerId, sessionId);
+    final instalando = izideskInstalacaoAndando(peerId);
+    if (instalando) {
+      izideskMarcaVoltandoDaInstalacao(peerId, sessionId);
+    } else if (izideskInstalando(peerId)) {
+      // Caiu antes do Sim: o cartão da instalação dá lugar ao da volta. Voltando ao mesmo
+      // portátil, a Estação conta de novo o andamento.
+      izideskEsqueceInstalacao(peerId);
+    }
     final prazo = instalando ? kIzideskEsperaDaVoltaInstalada : const Duration(seconds: 60);
     // Já voltando, qualquer erro conta como mais uma tentativa até 1 minuto: no logoff, a Estação
     // fica uns segundos fora do servidor do IZIDESK, e o motor responde "Please try later" sem

@@ -33,8 +33,15 @@ const Duration kIzideskEsperaDaVoltaInstalada = Duration(minutes: 2);
 /// Quanto a aba espera a Estação responder ao pedido (conferir a conta leva alguns segundos).
 const Duration _kIzEsperaDoPedido = Duration(seconds: 30);
 
+/// Quanto a aba espera a instalação terminar depois do Sim.
+const Duration _kIzEsperaDaInstalacao = Duration(minutes: 5);
+
 int _izGeracaoDasInstalacoes = 0;
 final Map<String, Timer> _izPrazos = {};
+
+/// Quando o técnico parou de esperar o Sim em cada Estação: a janela do Windows continua lá, e o
+/// "esperando o Sim" que a Estação ainda mandar não reabre o cartão (só "instalando" e "feito").
+final Map<String, DateTime> _izCancelouEm = {};
 
 /// O último usuário escrito em cada Estação, para "Tentar de novo" (a senha nunca é lembrada).
 final Map<String, String> _izUsuarioEscrito = {};
@@ -68,11 +75,14 @@ void _izPrazo(String motor, Duration quanto, VoidCallback fim) {
   });
 }
 
-/// A Estação desta sessão aceita a instalação pela barra: o Cliente portátil novo.
+/// A Estação desta sessão aceita a instalação pela barra: o Cliente portátil novo, com o teclado
+/// e o mouse liberados para esta sessão (sem eles a Estação recusa o pedido).
 bool izideskPodeInstalar(FFI ffi) {
   if (!izideskOperador || ffi.connType != ConnType.defaultConn) return false;
   final pi = ffi.ffiModel.pi;
-  return pi.platformAdditions['izidesk_instalar'] == true && !pi.isInstalled;
+  return pi.platformAdditions['izidesk_instalar'] == true &&
+      !pi.isInstalled &&
+      ffi.ffiModel.keyboard;
 }
 
 // ---------------------------------------------------------------- quem autoriza
@@ -89,10 +99,15 @@ class _IzQuemAutoriza {
 
   bool get preenchido => !comConta || (usuario.text.trim().isNotEmpty && senha.text.isNotEmpty);
 
+  /// O diálogo fechou: a senha sai do campo na hora; os controladores são descartados depois,
+  /// quando os campos já saíram da tela (descartar antes quebraria os campos ainda montados).
   void descarta() {
     senha.clear();
-    usuario.dispose();
-    senha.dispose();
+    usuario.clear();
+    Future.delayed(const Duration(seconds: 1), () {
+      usuario.dispose();
+      senha.dispose();
+    });
   }
 }
 
@@ -315,11 +330,10 @@ void _izMostraLargo(
   VoidCallback? aoFechar,
 }) {
   dialogManager.dismissByTag(tag);
+  // [aoFechar] roda em qualquer saída: pelos botões, pelo Esc, ou quando o diálogo é tirado de
+  // fora (aberto de novo, primeira imagem, aviso de fim).
   dialogManager.show((setState, close, context) {
-    void fecha() {
-      close();
-      aoFechar?.call();
-    }
+    void fecha() => close();
 
     final lista = botoes(fecha, setState);
     IzBotaoDoDialogo? confirma;
@@ -384,10 +398,11 @@ void _izMostraLargo(
         ),
       ),
     );
-  }, tag: tag);
+  }, tag: tag).then((_) => aoFechar?.call(), onError: (_) => aoFechar?.call());
 }
 
 String _izTagDoInstalar(SessionID sessionId) => '$sessionId-izidesk-instalar';
+String _izTagDoErroDoInstalar(SessionID sessionId) => '$sessionId-izidesk-instalar-erro';
 String _izTagDaPermissao(SessionID sessionId) => '$sessionId-request-elevation';
 String _izTagDoSim(SessionID sessionId) => '$sessionId-wait-uac';
 
@@ -452,6 +467,7 @@ void _izPedeInstalacao(FFI ffi, String usuario, String senha) {
   final nome = izideskNomeDaEstacao(motor);
   final comConta = usuario.isNotEmpty;
   final geracao = ++_izGeracaoDasInstalacoes;
+  _izCancelouEm.remove(motor);
   _izMuda(
       motor,
       IzInstalacao('pedindo',
@@ -501,6 +517,16 @@ void izideskAoReceberInstalacao(
   switch (estado) {
     case 'esperando-sim':
       if (atual?.etapa == 'sim') return;
+      // O técnico parou de esperar este Sim: a janela do Windows continua na tela da pessoa,
+      // e a aba só volta a acompanhar se a instalação andar.
+      final cancelou = _izCancelouEm[motor];
+      if (atual == null &&
+          cancelou != null &&
+          DateTime.now().difference(cancelou) < kIzideskEsperaDoSim) {
+        return;
+      }
+      _izCancelouEm.remove(motor);
+      dialogManager.dismissByTag(_izTagDoErroDoInstalar(sessionId));
       izideskDiario('$nome: instalação: esperando o Sim na janela do Windows');
       final i = nova('sim');
       _izMuda(motor, i);
@@ -514,12 +540,22 @@ void izideskAoReceberInstalacao(
       return;
     case 'instalando':
       if (atual?.etapa == 'instalando' || atual?.etapa == 'voltando') return;
+      _izCancelouEm.remove(motor);
+      dialogManager.dismissByTag(_izTagDoErroDoInstalar(sessionId));
       izideskDiario('$nome: instalação: autorizada, instalando');
-      _izPrazos.remove(motor)?.cancel();
-      _izMuda(motor, nova('instalando'));
+      final i = nova('instalando');
+      _izMuda(motor, i);
+      // Uma instalação que não termina não pode prender a sessão debaixo do cartão.
+      _izPrazo(motor, _kIzEsperaDaInstalacao, () {
+        final agora = izideskInstalacoes.value[motor];
+        if (agora == null || agora.geracao != i.geracao || agora.etapa != 'instalando') return;
+        _izTira(motor);
+        izideskDiario('$nome: instalação: 5 minutos sem terminar');
+        if (ffi != null) _izAvisoDeErro(ffi, '');
+      });
       return;
     case 'feito':
-      izideskMarcaVoltandoDaInstalacao(motor, sessionId);
+      izideskMarcaVoltandoDaInstalacao(motor, sessionId, feito: true);
       return;
     case 'cancelada':
     case 'erro':
@@ -531,12 +567,12 @@ void izideskAoReceberInstalacao(
   }
 }
 
-/// A instalação terminou (ou a conexão caiu no meio dela): a aba espera a Estação voltar pela
-/// versão instalada.
-void izideskMarcaVoltandoDaInstalacao(String motor, SessionID sessionId) {
+/// A instalação terminou ([feito], a Estação avisou) ou a conexão caiu com ela andando: a aba
+/// espera a Estação voltar pela versão instalada. Uma queda antes do Sim não é a instalação.
+void izideskMarcaVoltandoDaInstalacao(String motor, SessionID sessionId, {bool feito = false}) {
   final atual = izideskInstalacoes.value[motor];
   if (atual == null || atual.etapa == 'voltando') return;
-  if (atual.etapa != 'instalando' && atual.etapa != 'sim') return;
+  if (atual.etapa != 'instalando' && !feito) return;
   izideskDiario('${izideskNomeDaEstacao(motor)}: instalação: feita; esperando a Estação voltar '
       'pela versão instalada');
   final i = atual.em('voltando');
@@ -545,6 +581,13 @@ void izideskMarcaVoltandoDaInstalacao(String motor, SessionID sessionId) {
     final agora = izideskInstalacoes.value[motor];
     if (agora != null && agora.geracao == i.geracao) _izTira(motor);
   });
+}
+
+/// A instalação já passou do Sim (instalando, ou voltando pela versão instalada): uma queda da
+/// conexão agora é o portátil saindo no fim da instalação.
+bool izideskInstalacaoAndando(String motor) {
+  final etapa = izideskInstalacoes.value[motor]?.etapa;
+  return etapa == 'instalando' || etapa == 'voltando';
 }
 
 /// A aba está esperando a Estação voltar pela versão instalada, ainda dentro do prazo.
@@ -563,6 +606,13 @@ void izideskVoltouDaInstalacao(String motor) {
   final nome = izideskNomeDaEstacao(motor);
   final segundos = DateTime.now().difference(i.desde).inSeconds;
   _izTira(motor);
+  // Só é "instalado" se quem voltou é a versão instalada (a informação dela chega antes da
+  // imagem). Voltou o portátil: a Estação conta de novo o andamento, se houver.
+  final FFI? ffi = Get.isRegistered<FFI>(tag: motor) ? Get.find<FFI>(tag: motor) : null;
+  if (ffi == null || !ffi.ffiModel.pi.isInstalled) {
+    izideskDiario('$nome: instalação: a Estação voltou, mas ainda pelo IZIDESK portátil');
+    return;
+  }
   izideskDiario('$nome: instalação: a Estação voltou pela versão instalada em $segundos s');
   izideskAvisaNaSessao(IzAvisoDaSessao(
     motor: motor,
@@ -604,7 +654,8 @@ void _izAvisoDeErro(FFI ffi, String motivo) {
     'conta' => (
         'chave',
         'O Windows recusou a conta',
-        'A conta pode estar desativada, bloqueada ou fora do horário permitido.'
+        'O Windows recusou a conta ou não deixou usá-la neste computador. Confira se ela está '
+            'ativa e pode entrar na $nome.'
       ),
     'nao-respondeu' || 'servico' => (
         'alerta',
@@ -618,13 +669,15 @@ void _izAvisoDeErro(FFI ffi, String motivo) {
       ),
   };
   final daConta = motivo == 'senha' || motivo == 'nao-admin' || motivo == 'conta';
+  final tag = _izTagDoErroDoInstalar(ffi.sessionId);
+  ffi.dialogManager.dismissByTag(tag);
   izideskMostraDialogo(
     ffi.dialogManager,
     icone: icone,
     ruim: true,
     titulo: titulo,
     texto: texto,
-    tag: '${ffi.sessionId}-izidesk-instalar-erro',
+    tag: tag,
     botoes: (fecha) => [
       IzBotaoDoDialogo('Fechar', fecha),
       IzBotaoDoDialogo('Tentar de novo', () {
@@ -640,6 +693,7 @@ void _izAvisoDeErro(FFI ffi, String motivo) {
 /// clicar em Sim depois, a aba volta a acompanhar).
 void _izParaDeEsperar(String motor, SessionID sessionId) {
   _izTira(motor);
+  _izCancelouEm[motor] = DateTime.now();
   izideskDiario('${izideskNomeDaEstacao(motor)}: o técnico parou de esperar o Sim da instalação');
   bind
       .mainGetCommon(
@@ -688,6 +742,23 @@ class IzideskCamadaDaInstalacao extends StatelessWidget {
       },
     );
   }
+}
+
+/// O texto do "Esperando o Sim" com o "Sim" em negrito (amostra teste7-v1).
+Widget _izTextoComSim(String texto, TextStyle estilo, TextStyle negrito) {
+  const marca = 'clicar em Sim';
+  final i = texto.indexOf(marca);
+  if (i < 0) return Text(texto, textAlign: TextAlign.center, style: estilo);
+  final sim = i + marca.length - 3;
+  return Text.rich(
+    TextSpan(children: [
+      TextSpan(text: texto.substring(0, sim)),
+      TextSpan(text: 'Sim', style: negrito),
+      TextSpan(text: texto.substring(sim + 3)),
+    ]),
+    textAlign: TextAlign.center,
+    style: estilo,
+  );
 }
 
 /// "Esperando o Sim na …": o escudo, o título, o texto, a linha fina, o passo piscando e o
@@ -748,8 +819,8 @@ class _IzCartaoDoSimState extends State<_IzCartaoDoSim> with SingleTickerProvide
             Text(widget.titulo,
                 textAlign: TextAlign.center, style: izTexto(16, c.texto, w: FontWeight.w800)),
             const SizedBox(height: 6),
-            Text(widget.texto,
-                textAlign: TextAlign.center, style: izTexto(13.2, c.texto2, lh: 19)),
+            _izTextoComSim(widget.texto, izTexto(13.2, c.texto2, lh: 19),
+                izTexto(13.2, c.texto, w: FontWeight.w700, lh: 19)),
             if (widget.fino != null) ...[
               const SizedBox(height: 8),
               Text(widget.fino!,
@@ -957,8 +1028,8 @@ void _izMostraEsperandoPermissao(FFI ffi, bool? comConta) {
         aoCancelar: close,
         filho: _IzCartaoDoSim(
           titulo: 'Esperando o Sim na $nome',
-          texto: 'Peça à pessoa para clicar em Sim na janela do Windows.'
-              '${comConta == true ? ' Ela não precisa digitar senha.' : ''}',
+          texto: 'Apareceu na tela da $nome a janela do Windows que pede permissão. Peça à '
+              'pessoa para clicar em Sim.${comConta == true ? ' Ela não precisa digitar senha.' : ''}',
           fino: 'Daqui você não consegue clicar nessa janela: o Windows não deixa um programa '
               'ainda não instalado mexer nela.',
           passo: 'Aguardando o Sim',
@@ -1055,6 +1126,16 @@ bool izideskTrataMensagemDePermissao(
       titulo = 'O Windows não aceitou o usuário ou a senha';
       explicacao = 'Confira como o usuário foi escrito: DOMÍNIO\\usuário ou usuário@domínio. '
           'Para uma conta do próprio computador, use .\\usuário.';
+    } else if (text.contains('user name or password is incorrect') ||
+        text.contains('os error 1326')) {
+      // Estação com o IZIDESK anterior (2.0.0.24 ou mais antigo): lá, só estes dois formatos.
+      titulo = 'O Windows não aceitou o usuário ou a senha';
+      explicacao = 'Escreva o usuário como DOMÍNIO\\usuário. Para uma conta do próprio '
+          'computador, use .\\usuário.';
+    } else if (text.contains('recusou a conta')) {
+      titulo = 'O Windows recusou a conta';
+      explicacao = 'O Windows recusou a conta ou não deixou usá-la neste computador. Confira se '
+          'ela está ativa e pode entrar na $nome.';
     } else if (text.contains('não é administradora')) {
       titulo = 'Essa conta não é administradora deste computador';
       explicacao = 'Use a conta de um administrador da $nome ou do domínio.';
@@ -1065,7 +1146,12 @@ bool izideskTrataMensagemDePermissao(
     } else if (text.contains('No permission')) {
       titulo = 'Sem permissão de teclado e mouse';
       explicacao = 'Esta sessão não tem o teclado e o mouse liberados na $nome.';
-    } else if (text.contains('No need to elevate') || text.contains('already running')) {
+    } else if (text.contains('already running')) {
+      // Um pedido anterior ainda espera o Sim na Estação.
+      titulo = 'A permissão já foi pedida';
+      explicacao = 'A janela do Windows ainda está na tela da $nome. Peça à pessoa para responder '
+          'e tente de novo em alguns segundos.';
+    } else if (text.contains('No need to elevate')) {
       titulo = 'A permissão já está dada';
       explicacao = 'O IZIDESK da $nome já mexe nas janelas de administrador.';
     } else {
@@ -1073,7 +1159,9 @@ bool izideskTrataMensagemDePermissao(
       explicacao = 'A $nome não conseguiu abrir a janela do Windows que pede a permissão.';
       detalhe = text.isNotEmpty;
     }
-    final daConta = titulo.startsWith('O Windows não aceitou') || titulo.startsWith('Essa conta');
+    final daConta = titulo.startsWith('O Windows não aceitou') ||
+        titulo.startsWith('O Windows recusou') ||
+        titulo.startsWith('Essa conta');
     if (!daConta) _izUsuarioEscrito.remove(ffi.id);
     izideskMostraDialogo(
       dm,
