@@ -691,12 +691,31 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
       final screenRect = parseParamScreenRect(args);
       final prePeerCount = tabController.length;
       final jaExistia = tabController.state.value.tabs.any((tab) => tab.key == id);
-      // IZIDESK Operador: o Conectar numa Estação que já tem aba, pelo link do Console da
-      // Plataforma, também pergunta "Voltar para a aba" ou "Atender outra pessoa" quando há mais
-      // de uma pessoa (atendimentos-v1). Pela aba "Nova Conexão" a pergunta já foi feita antes
-      // (ela deixa a aba que pediu em izideskAbaQuePediu). A aba aberta vem para a frente.
-      if (izideskOperador && jaExistia && izideskAbaQuePediu[id] == null) {
-        izideskPerguntaEstacaoAberta(izideskEstacaoDe(id), null);
+      if (izideskOperador) {
+        final pediu = izideskAbaQuePediu[id];
+        // O técnico cancelou (fechou a aba provisória) quando a conexão com o posto já tinha
+        // começado: a aba do posto nem abre (e a aba que está na frente continua na frente).
+        if (!jaExistia &&
+            pediu != null &&
+            izideskEhAbaProvisoria(pediu) &&
+            !tabController.state.value.tabs.any((tab) => tab.key == pediu)) {
+          izideskAbaQuePediu.remove(id);
+          izideskEsqueceSessao(id);
+          izideskDiario('${izideskNomeDaEstacao(id)}: o pedido do posto foi cancelado durante '
+              'a conexão; a aba do posto não abre');
+          return null;
+        }
+        // O Conectar numa Estação que já tem aba (a do principal ou a de um posto), pelo link do
+        // Console da Plataforma, também pergunta "Voltar para a aba" ou "Atender outra pessoa"
+        // quando há mais de uma pessoa (atendimentos-v1). Pela aba "Nova Conexão" a pergunta já
+        // foi feita antes (ela deixa a aba que pediu em izideskAbaQuePediu). Com a aba desta ID
+        // aberta, ela vem para a frente; sem ela, nada abre até o técnico escolher.
+        if (pediu == null &&
+            izideskPerguntaEstacaoAberta(izideskEstacaoDe(id), null) &&
+            !jaExistia) {
+          windowOnTop(windowId());
+          return null;
+        }
       }
       Future.delayed(Duration.zero, () async {
         if (stateGlobal.fullscreen.isTrue) {
@@ -745,17 +764,12 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
         // A sessão toma o lugar da aba "Nova Conexão" que a pediu, como no Console (ou da aba
         // provisória do posto, ou da aba que trocou de pessoa para o posto).
         final aba = izideskAbaQuePediu.remove(id);
-        if (!jaExistia && aba != null && aba != id) {
-          if (tabController.state.value.tabs.any((tab) => tab.key == aba)) {
-            tabController.closeBy(aba);
-            tabController.jumpToByKey(id);
-          } else if (izideskEhAbaProvisoria(aba)) {
-            // O técnico cancelou (fechou a aba provisória) quando a conexão com o posto já tinha
-            // começado: a aba do posto não fica.
-            izideskDiario('${izideskNomeDaEstacao(id)}: o pedido do posto foi cancelado durante '
-                'a conexão; a aba do posto fecha');
-            tabController.closeBy(id);
-          }
+        if (!jaExistia &&
+            aba != null &&
+            aba != id &&
+            tabController.state.value.tabs.any((tab) => tab.key == aba)) {
+          tabController.closeBy(aba);
+          tabController.jumpToByKey(id);
         }
       }
     } else if (call.method == kWindowDisableGrabKeyboard) {

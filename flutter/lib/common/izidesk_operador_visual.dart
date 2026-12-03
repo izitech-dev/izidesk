@@ -1019,6 +1019,9 @@ bool izideskPerguntaEstacaoAberta(String estacao, String? abaQuePediu) {
   final restam = lista.pessoas - abertasNaLista;
   final ultima = abas.last;
   izideskDiario('$nome: Conectar com a Estação já aberta; perguntou');
+  // Dois cliques no Conectar (o link do Console com a janela atrás do navegador) não empilham
+  // duas perguntas.
+  gFFI.dialogManager.dismissByTag(_kIzideskTagDaEstacaoAberta);
   gFFI.dialogManager.show((setState, close, context) {
     final c = IzCores.of(context);
     return IzDialogo(
@@ -1078,9 +1081,11 @@ bool izideskPerguntaEstacaoAberta(String estacao, String? abaQuePediu) {
         ),
       )),
     );
-  });
+  }, tag: _kIzideskTagDaEstacaoAberta);
   return true;
 }
+
+const String _kIzideskTagDaEstacaoAberta = 'izidesk-estacao-aberta';
 
 /// Avisa ao motor quem a aba atende (numa Estação com mais de uma pessoa): o nome da gravação e
 /// o título da Transferência de arquivos levam a pessoa.
