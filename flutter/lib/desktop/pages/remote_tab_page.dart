@@ -130,6 +130,8 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
       izideskFechaAbaPorChave = (chave) => tabController.closeBy(chave);
       izideskCarregaPreferencias();
       tabController.onSelected = _izideskAoSelecionar;
+      // O título da janela leva a pessoa (amostra teste7-v1): muda quando a pessoa da aba muda.
+      izideskSessoesDaEstacao.addListener(_izideskAtualizaTitulo);
       if (peerId == null) _izideskAbreNovaConexao();
       _izideskAtualizaAbasAbertas();
     }
@@ -137,9 +139,26 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
     rustDeskWinManager.setMethodHandler(_remoteMethodHandler);
   }
 
+  @override
+  void dispose() {
+    if (izideskOperador) {
+      izideskSessoesDaEstacao.removeListener(_izideskAtualizaTitulo);
+    }
+    super.dispose();
+  }
+
   // ------------------------------------------------------------------ IZIDESK Operador
   int _izideskContador = 0;
   int? _izideskIdDaJanela;
+
+  /// O título da janela é o da aba da frente (com a pessoa, quando ela conta).
+  void _izideskAtualizaTitulo() {
+    if (!mounted) return;
+    final estado = tabController.state.value;
+    if (estado.selected < 0 || estado.selected >= estado.tabs.length) return;
+    WindowController.fromWindowId(_izideskIdDaJanela ?? stateGlobal.windowId)
+        .setTitle(izideskTituloDaAba(estado.tabs[estado.selected].key));
+  }
 
   /// Uma aba veio para a frente. A página da sessão pode ainda não ter montado (acabou de ser
   /// criada): nada aqui pode depender dela, e a própria página chama isto de novo ao montar.

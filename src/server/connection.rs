@@ -442,6 +442,8 @@ pub struct Connection {
     /// conferir de novo.
     izidesk_sessoes_enviadas: Option<String>,
     izidesk_espera_das_sessoes: u32,
+    /// IZIDESK: o andamento da instalação mandado por último ao Operador (amostra teste7-v1).
+    izidesk_instalacao_enviada: Option<String>,
     #[cfg(target_os = "macos")]
     retina: Retina,
     follow_remote_cursor: bool,
@@ -654,6 +656,7 @@ impl Connection {
             delayed_read_dir: None,
             izidesk_sessoes_enviadas: None,
             izidesk_espera_das_sessoes: 0,
+            izidesk_instalacao_enviada: None,
             #[cfg(target_os = "macos")]
             retina: Retina::default(),
             tx_from_authed,
@@ -1191,6 +1194,8 @@ impl Connection {
                     conn.update_supported_encoding();
                     #[cfg(windows)]
                     conn.izidesk_envia_sessoes().await;
+                    #[cfg(windows)]
+                    conn.izidesk_envia_instalacao().await;
                 }
                 _ = test_delay_timer.tick() => {
                     if last_recv_time.elapsed() >= SEC30 {
@@ -2009,6 +2014,14 @@ impl Connection {
                 "is_installed".into(),
                 json!(crate::platform::is_installed()),
             );
+            // IZIDESK (amostra teste7-v1): este Cliente portátil instala o IZIDESK quando o
+            // Operador pede (o botão da barra só aparece com ele).
+            if config::is_incoming_only()
+                && !crate::platform::is_installed()
+                && !crate::izidesk_posto::eh_posto()
+            {
+                platform_additions.insert("izidesk_instalar".into(), json!(true));
+            }
             if crate::platform::is_installed() {
                 platform_additions.extend(virtual_display_manager::get_platform_additions());
             }
@@ -2438,6 +2451,59 @@ impl Connection {
             current_sid: atual,
             izidesk_postos: postos,
             izidesk_varios: true,
+            ..Default::default()
+        });
+        let mut msg = Message::new();
+        msg.set_misc(misc);
+        self.send(msg).await;
+    }
+
+    /// IZIDESK: manda ao Operador o andamento da instalação do IZIDESK (amostra teste7-v1), a cada
+    /// mudança: esperando o Sim, instalando, feito, recusada, erro. Vale também para a instalação
+    /// começada pela janela do Cliente. Só para o Operador que entende (`izidesk_instalar`).
+    #[cfg(windows)]
+    async fn izidesk_envia_instalacao(&mut self) {
+        if !self.authorized
+            || !self.lr.izidesk_instalar
+            || self.file_transfer.is_some()
+            || self.port_forward_socket.is_some()
+            || self.view_camera
+            || self.terminal
+            || !config::is_incoming_only()
+        {
+            return;
+        }
+        let Some((estado, erro, geracao)) = crate::izidesk::relato_da_instalacao() else {
+            // Nada em andamento quando a conexão entrou: o que vier daqui em diante é dela.
+            if self.izidesk_instalacao_enviada.is_none() {
+                self.izidesk_instalacao_enviada = Some(String::new());
+            }
+            return;
+        };
+        let assinatura = format!("{geracao};{estado};{erro}");
+        if self.izidesk_instalacao_enviada.as_deref() == Some(assinatura.as_str()) {
+            return;
+        }
+        // A primeira vez desta conexão, já com algo contado: um fim antigo (de antes de ela
+        // entrar) não interessa; o que está em andamento, sim.
+        let primeira = self.izidesk_instalacao_enviada.is_none();
+        self.izidesk_instalacao_enviada = Some(assinatura);
+        if primeira && !matches!(estado.as_str(), "esperando-sim" | "instalando" | "feito") {
+            return;
+        }
+        crate::izidesk_diario::estacao(&format!(
+            "conexão #{}: instalação: {estado}{}",
+            self.inner.id(),
+            if erro.is_empty() {
+                String::new()
+            } else {
+                format!(" ({erro})")
+            }
+        ));
+        let mut misc = Misc::new();
+        misc.set_izidesk_instalacao(IzideskInstalacao {
+            estado,
+            erro,
             ..Default::default()
         });
         let mut msg = Message::new();
@@ -4350,6 +4416,35 @@ impl Connection {
                                 sid
                             ));
                             self.izidesk_responde_posto(sid, false);
+                        }
+                    }
+                    // IZIDESK: o Operador pediu a instalação do IZIDESK nesta Estação (amostra
+                    // teste7-v1). Só no portátil, numa sessão de tela com teclado liberado. A senha
+                    // do administrador não vai para o diário nem para o registro.
+                    #[cfg(windows)]
+                    Some(misc::Union::IzideskInstalar(pedido)) => {
+                        if self.lr.izidesk_instalar
+                            && self.keyboard
+                            && config::is_incoming_only()
+                            && !crate::platform::is_installed()
+                            && !crate::izidesk_posto::eh_posto()
+                            && self.file_transfer.is_none()
+                            && self.port_forward_socket.is_none()
+                            && !self.view_camera
+                            && !self.terminal
+                        {
+                            if pedido.cancela {
+                                crate::izidesk_diario::estacao(&format!(
+                                    "conexão #{}: o técnico parou de esperar o Sim da instalação",
+                                    self.inner.id()
+                                ));
+                            } else {
+                                crate::izidesk::instalar_pelo_suporte(
+                                    self.inner.id(),
+                                    pedido.usuario.trim().to_owned(),
+                                    pedido.senha,
+                                );
+                            }
                         }
                     }
                     Some(misc::Union::MessageQuery(mq)) => {

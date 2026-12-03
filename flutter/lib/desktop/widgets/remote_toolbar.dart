@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/izidesk_operador_visual.dart';
+import 'package:flutter_hbb/common/izidesk_operador_instalar.dart';
 import 'package:flutter_hbb/common/widgets/audio_input.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/display.dart';
@@ -196,6 +197,7 @@ const Map<String, String> _kIzideskIconeDoBotao = {
   'assets/rec.svg': 'gravar',
   'assets/close.svg': 'fechar',
   'izidesk/usuarios': 'usuarios',
+  'izidesk/instalar': 'instalar',
 };
 
 /// O botão da barra no IZIDESK Operador: o ícone sobre a barra e o fundo só ao passar o mouse.
@@ -1054,6 +1056,8 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
     if (!isWeb) toolbarItems.add(_RecordMenu());
     if (operador) {
       toolbarItems.add(_IzTrocaDeSessaoMenu(id: widget.id, ffi: widget.ffi));
+      // Instalar o IZIDESK nesta Estação (amostra aprovada teste7-v1): só no portátil novo.
+      toolbarItems.add(_IzInstalarMenu(id: widget.id, ffi: widget.ffi));
     }
     if (operador) toolbarItems.add(_izSeparador(context, isHorizontal));
     toolbarItems.add(_CloseMenu(id: widget.id, ffi: widget.ffi));
@@ -3293,6 +3297,38 @@ class _IzTrocaDeSessaoMenu extends StatelessWidget {
         );
       },
     );
+  }
+}
+
+/// IZIDESK Operador: "Instalar o IZIDESK nesta Estação" (amostra aprovada teste7-v1). Só quando a
+/// Estação está com o IZIDESK portátil novo, e some durante a instalação.
+class _IzInstalarMenu extends StatelessWidget {
+  final String id;
+  final FFI ffi;
+  const _IzInstalarMenu({Key? key, required this.id, required this.ffi})
+      : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    return Obx(() {
+      // Lido para o botão aparecer quando a Estação responde (e sumir quando ela volta instalada).
+      ffi.ffiModel.pi.isSet.value;
+      return ValueListenableBuilder<Map<String, IzInstalacao>>(
+        valueListenable: izideskInstalacoes,
+        builder: (context, instalacoes, _) {
+          if (instalacoes.containsKey(id) || !izideskPodeInstalar(ffi)) {
+            return const Offstage();
+          }
+          return _IconMenuButton(
+            assetName: 'izidesk/instalar',
+            tooltip: 'Instalar o IZIDESK nesta Estação',
+            onPressed: () => izideskAbreInstalar(ffi),
+            color: _ToolbarTheme.blueColor,
+            hoverColor: _ToolbarTheme.hoverBlueColor,
+          );
+        },
+      );
+    });
   }
 }
 

@@ -1015,6 +1015,17 @@ impl InvokeUiSession for FlutterHandler {
         self.push_event("izidesk_posto", &[("posto", &corpo)], &[]);
     }
 
+    fn izidesk_instalacao(&self, instalacao: &IzideskInstalacao) {
+        self.push_event(
+            "izidesk_instalacao",
+            &[
+                ("estado", instalacao.estado.as_str()),
+                ("erro", instalacao.erro.as_str()),
+            ],
+            &[],
+        );
+    }
+
     fn is_multi_ui_session(&self) -> bool {
         self.session_handlers.read().unwrap().len() > 1
     }

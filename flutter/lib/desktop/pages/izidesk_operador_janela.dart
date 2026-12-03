@@ -497,7 +497,8 @@ class _AbaState extends State<_Aba> {
         onTap: widget.aoEscolher,
         child: Container(
           height: 38,
-          constraints: const BoxConstraints(maxWidth: 250),
+          // Amostra aprovada teste7-v1: a aba cresce até 360 (era 250 e cortava a pessoa).
+          constraints: const BoxConstraints(maxWidth: 360),
           padding: EdgeInsets.only(left: 14, right: widget.podeFechar ? 8 : 14),
           decoration: BoxDecoration(
             color: widget.ativa ? c.surf : (_sobre ? c.quieto : Colors.transparent),
@@ -515,26 +516,50 @@ class _AbaState extends State<_Aba> {
               ponto,
               const SizedBox(width: 9),
               // A Estação e, quando ela conta, a pessoa da sessão: "SERVIDOR-01 · financeiro"
-              // (amostra aprovada sessoes-v1).
+              // (amostra aprovada sessoes-v1). Amostra aprovada teste7-v1: a pessoa nunca é
+              // cortada (até 220); se faltar espaço, quem encolhe é o nome da Estação. Com o mouse
+              // em cima, o nome inteiro.
               Flexible(
                 child: ValueListenableBuilder<Map<String, IzSessoes>>(
                   valueListenable: izideskSessoesDaEstacao,
                   builder: (context, sessoes, _) {
-                    final quem = pagina is RemotePage ? sessoes[chave]?.daqui?.rotulo : null;
-                    return Text.rich(
-                      TextSpan(children: [
-                        TextSpan(text: _rotulo),
-                        if (quem != null)
-                          TextSpan(
-                            text: ' · $quem',
-                            style: izTexto(13.4, c.apagado, w: FontWeight.w600, ls: -0.15),
+                    var estacao = _rotulo;
+                    String? quem = pagina is RemotePage ? sessoes[chave]?.daqui?.rotulo : null;
+                    final pedido = izideskEhAbaProvisoria(chave)
+                        ? izideskPedidosDePosto.value[chave]
+                        : null;
+                    if (pedido != null) {
+                      estacao = izideskNomeDaEstacao(pedido.estacao);
+                      quem = pedido.pessoa;
+                    }
+                    final estilo = izTexto(13.4,
+                        widget.ativa ? c.texto : (_sobre ? c.texto2 : c.apagado),
+                        w: FontWeight.w600, ls: -0.15);
+                    return Tooltip(
+                      message: quem == null ? estacao : '$estacao · $quem',
+                      waitDuration: const Duration(milliseconds: 500),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Flexible(
+                            child: Text(estacao,
+                                maxLines: 1,
+                                softWrap: false,
+                                overflow: TextOverflow.ellipsis,
+                                style: estilo),
                           ),
-                      ]),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: izTexto(13.4,
-                          widget.ativa ? c.texto : (_sobre ? c.texto2 : c.apagado),
-                          w: FontWeight.w600, ls: -0.15),
+                          if (quem != null)
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 220),
+                              child: Text(' · $quem',
+                                  maxLines: 1,
+                                  softWrap: false,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: izTexto(13.4, c.apagado,
+                                      w: FontWeight.w600, ls: -0.15)),
+                            ),
+                        ],
+                      ),
                     );
                   },
                 ),
@@ -794,10 +819,10 @@ class IzideskAvisoDaSessao extends StatelessWidget {
                             height: 34,
                             alignment: Alignment.center,
                             decoration: BoxDecoration(
-                              color: c.cianoSuave,
+                              color: aviso.ok ? c.okSuave : c.cianoSuave,
                               borderRadius: BorderRadius.circular(10),
                             ),
-                            child: izIcone(aviso.icone, 18, c.ciano),
+                            child: izIcone(aviso.icone, 18, aviso.ok ? c.ok : c.ciano),
                           ),
                           const SizedBox(width: 10),
                           Expanded(
@@ -827,7 +852,8 @@ class IzideskAvisoDaSessao extends StatelessWidget {
                           ),
                         ],
                       ),
-                      const SizedBox(height: 10),
+                      if (!aviso.ok) const SizedBox(height: 10),
+                      if (!aviso.ok)
                       Align(
                         alignment: Alignment.centerRight,
                         child: IzSobre(

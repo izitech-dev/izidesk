@@ -543,6 +543,7 @@ void izideskEsqueceSessao(String motor) {
   _izideskNaEscolhaDeEntrada.remove(motor);
   _izEsquecePessoaGravada(motor);
   _izideskTiraVolta(motor);
+  izideskEsqueceInstalacao(motor);
   if (izideskAvisoDaSessao.value?.motor == motor) izideskAvisoDaSessao.value = null;
 }
 
@@ -1227,8 +1228,16 @@ class IzAvisoDaSessao {
   final String titulo;
   final String texto;
   final String icone;
+
+  /// O resultado de uma ação que deu certo (instalado, permissão liberada): verde e sem o
+  /// "Trocar de sessão" (amostra teste7-v1).
+  final bool ok;
   const IzAvisoDaSessao(
-      {required this.motor, required this.titulo, required this.texto, required this.icone});
+      {required this.motor,
+      required this.titulo,
+      required this.texto,
+      required this.icone,
+      this.ok = false});
 }
 
 final ValueNotifier<IzAvisoDaSessao?> izideskAvisoDaSessao = ValueNotifier<IzAvisoDaSessao?>(null);
@@ -1628,6 +1637,48 @@ void izideskConectou(String motor) {
   });
 }
 
+// ---------------------------------------------------------------- instalar pela barra
+// Amostra aprovada teste7-v1. O andamento fica aqui (o cartão da volta não aparece enquanto a
+// instalação tem o cartão dela); o resto mora em izidesk_operador_instalar.dart.
+
+/// Uma instalação do IZIDESK pedida (ou acompanhada) por uma aba.
+class IzInstalacao {
+  /// 'pedindo' (o pedido foi; a Estação ainda não respondeu), 'sim' (a janela do Windows pede
+  /// permissão), 'instalando' ou 'voltando' (instalou; a conexão cai e volta pela instalada).
+  final String etapa;
+  final bool comConta;
+  final SessionID sessionId;
+  final DateTime desde;
+  final int geracao;
+  const IzInstalacao(this.etapa,
+      {required this.comConta,
+      required this.sessionId,
+      required this.desde,
+      required this.geracao});
+
+  IzInstalacao em(String nova) => IzInstalacao(nova,
+      comConta: comConta,
+      sessionId: sessionId,
+      desde: nova == etapa ? desde : DateTime.now(),
+      geracao: geracao);
+}
+
+/// As instalações em andamento, pela ID do motor da aba.
+final ValueNotifier<Map<String, IzInstalacao>> izideskInstalacoes =
+    ValueNotifier<Map<String, IzInstalacao>>({});
+
+bool izideskInstalando(String motor) => izideskInstalacoes.value.containsKey(motor);
+
+/// A aba esquece a instalação (terminou, não deu, a aba fechou).
+void izideskEsqueceInstalacao(String motor) {
+  if (!izideskInstalacoes.value.containsKey(motor)) return;
+  final mapa = Map<String, IzInstalacao>.from(izideskInstalacoes.value)..remove(motor);
+  izideskInstalacoes.value = mapa;
+}
+
+/// O aviso do canto da sessão (o mesmo de "Outra pessoa entrou"), para o resultado de uma ação.
+void izideskAvisaNaSessao(IzAvisoDaSessao aviso) => _izideskAvisa(aviso);
+
 /// O cartão da volta por cima da sessão desta Estação, quando há um. Bloqueia o mouse sobre a
 /// sessão enquanto está na tela. Vai num Stack, dentro de um Positioned.fill.
 class IzideskCamadaDaVolta extends StatelessWidget {
@@ -1637,16 +1688,20 @@ class IzideskCamadaDaVolta extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (!izideskOperador) return const SizedBox.shrink();
-    return ValueListenableBuilder<Map<String, IzVolta>>(
-      valueListenable: izideskVoltas,
-      builder: (context, voltas, _) {
-        final volta = voltas[motor];
-        if (volta == null) return const SizedBox.shrink();
-        return AbsorbPointer(
-          child: _IzCartaoDaVolta(
-              titulo: volta.titulo, texto: volta.texto, passo: volta.passo),
-        );
-      },
+    return ValueListenableBuilder<Map<String, IzInstalacao>>(
+      valueListenable: izideskInstalacoes,
+      builder: (context, instalacoes, _) => ValueListenableBuilder<Map<String, IzVolta>>(
+        valueListenable: izideskVoltas,
+        builder: (context, voltas, _) {
+          final volta = voltas[motor];
+          // A instalação tem o cartão dela (izidesk_operador_instalar.dart), que cobre a volta.
+          if (volta == null || instalacoes.containsKey(motor)) return const SizedBox.shrink();
+          return AbsorbPointer(
+            child: _IzCartaoDaVolta(
+                titulo: volta.titulo, texto: volta.texto, passo: volta.passo),
+          );
+        },
+      ),
     );
   }
 }
@@ -1662,6 +1717,8 @@ Future<void> izideskAvisoFinal(
 }) async {
   final desde = izideskVoltas.value[motor]?.desde;
   _izideskTiraVolta(motor);
+  // A volta pela versão instalada também desiste aqui (amostra teste7-v1).
+  izideskEsqueceInstalacao(motor);
   _izideskTrocandoPara.remove(motor);
   _izideskSaiu.remove(motor);
   _izideskFoiParaOFundo.remove(motor);
@@ -3031,7 +3088,10 @@ String izideskTituloDaAba(String chave) {
     return '${rotulo ?? 'Abrindo o posto'} · IZIDESK Operador';
   }
   final nome = izideskNomesDasSessoes[chave];
-  return '${nome == null || nome.isEmpty ? chave : nome.toUpperCase()} · IZIDESK Operador';
+  // Amostra aprovada teste7-v1: a pessoa também na barra de tarefas do Windows.
+  final quem = izideskSessoesDaEstacao.value[chave]?.daqui?.rotulo;
+  return '${nome == null || nome.isEmpty ? chave : nome.toUpperCase()}'
+      '${quem == null || quem.isEmpty ? '' : ' · $quem'} · IZIDESK Operador';
 }
 
 // ---------------------------------------------------------------- preferências deste computador

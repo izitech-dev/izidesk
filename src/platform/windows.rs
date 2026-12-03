@@ -3734,20 +3734,155 @@ pub fn is_user_token_admin(user_token: HANDLE) -> ResultType<bool> {
     }
 }
 
-pub fn create_process_with_logon(user: &str, pwd: &str, exe: &str, arg: &str) -> ResultType<()> {
-    let last_error_table = HashMap::from([
-        (
-            ERROR_LOGON_FAILURE,
-            "The user name or password is incorrect.",
-        ),
-        (ERROR_ACCESS_DENIED, "Access is denied."),
-    ]);
+/// IZIDESK: a conta de administrador que o técnico informou (amostra aprovada teste7-v1), já
+/// conferida no Windows desta Estação. `dominio` None = usuário no formato usuario@dominio.
+pub struct IzideskConta {
+    pub dominio: Option<String>,
+    pub usuario: String,
+}
 
+/// IZIDESK: por que a conta não serve. `codigo()` vai para o Operador no andamento da instalação;
+/// `texto()` vai na resposta do pedido de permissão (o Operador antigo mostra o texto como está).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IzideskErroDaConta {
+    /// O Windows não aceitou o usuário ou a senha.
+    Senha,
+    /// A conta entra, mas não é administradora deste computador.
+    NaoAdmin,
+    /// O Windows desta Estação não deixa usar outra conta (serviço Logon Secundário desligado).
+    LogonSecundario,
+    /// Outra recusa do Windows (conta desativada, bloqueada, fora do horário…), com o código.
+    Outro(u32),
+}
+
+impl IzideskErroDaConta {
+    pub fn codigo(&self) -> &'static str {
+        match self {
+            Self::Senha => "senha",
+            Self::NaoAdmin => "nao-admin",
+            Self::LogonSecundario => "logon-secundario",
+            Self::Outro(_) => "conta",
+        }
+    }
+
+    pub fn texto(&self) -> String {
+        match self {
+            Self::Senha => "O Windows não aceitou o usuário ou a senha.".to_owned(),
+            Self::NaoAdmin => "Essa conta não é administradora deste computador.".to_owned(),
+            Self::LogonSecundario => {
+                "O Windows desta Estação não deixa usar outra conta (serviço Logon Secundário desligado)."
+                    .to_owned()
+            }
+            Self::Outro(e) => format!("O Windows recusou a conta (erro {e})."),
+        }
+    }
+
+    fn do_erro_do_windows(e: u32) -> Self {
+        match e {
+            ERROR_LOGON_FAILURE => Self::Senha,
+            ERROR_SERVICE_DISABLED | ERROR_SERVICE_NOT_ACTIVE => Self::LogonSecundario,
+            _ => Self::Outro(e),
+        }
+    }
+}
+
+/// IZIDESK: o domínio (DNS) em que este computador entrou, ou vazio.
+fn izidesk_dominio_do_computador() -> String {
+    use winapi::um::sysinfoapi::{ComputerNameDnsDomain, GetComputerNameExW};
     unsafe {
-        let user_split = user.split("\\").collect::<Vec<&str>>();
-        let wuser = wide_string(user_split.get(1).unwrap_or(&user));
-        let wpc = wide_string(user_split.get(0).unwrap_or(&""));
-        let wpwd = wide_string(pwd);
+        let mut tamanho: DWORD = 0;
+        GetComputerNameExW(ComputerNameDnsDomain, std::ptr::null_mut(), &mut tamanho);
+        if tamanho == 0 {
+            return String::new();
+        }
+        let mut buf = vec![0u16; tamanho as usize + 1];
+        if GetComputerNameExW(ComputerNameDnsDomain, buf.as_mut_ptr(), &mut tamanho) == FALSE {
+            return String::new();
+        }
+        String::from_utf16_lossy(&buf[..tamanho as usize])
+    }
+}
+
+/// IZIDESK: as formas de entrar com o que o técnico escreveu (amostra teste7-v1): `DOMINIO\usuario`
+/// e `.\usuario` como estão; `usuario@dominio` sem domínio (o Windows resolve); `usuario` sozinho
+/// primeiro como conta deste computador e, se ele estiver num domínio, como conta do domínio.
+/// (Antes, `usuario` sozinho virava domínio dele mesmo, e o Windows recusava.)
+fn izidesk_formas_da_conta(escrito: &str) -> Vec<(Option<String>, String)> {
+    let escrito = escrito.trim();
+    if let Some((dominio, usuario)) = escrito.split_once('\\') {
+        let dominio = if dominio.trim().is_empty() { "." } else { dominio.trim() };
+        return vec![(Some(dominio.to_owned()), usuario.trim().to_owned())];
+    }
+    if escrito.contains('@') {
+        return vec![(None, escrito.to_owned())];
+    }
+    let mut formas = vec![(Some(".".to_owned()), escrito.to_owned())];
+    let dominio = izidesk_dominio_do_computador();
+    if !dominio.is_empty() {
+        formas.push((Some(dominio), escrito.to_owned()));
+    }
+    formas
+}
+
+/// IZIDESK: confere a conta que o técnico informou: o Windows aceita o usuário e a senha, e a
+/// conta é administradora deste computador. A senha não é gravada nem escrita em registro.
+pub fn izidesk_confere_conta(escrito: &str, senha: &str) -> Result<IzideskConta, IzideskErroDaConta> {
+    if escrito.trim().is_empty() || senha.is_empty() {
+        return Err(IzideskErroDaConta::Senha);
+    }
+    let wsenha = wide_string(senha);
+    let mut erro = IzideskErroDaConta::Senha;
+    for (dominio, usuario) in izidesk_formas_da_conta(escrito) {
+        if usuario.is_empty() {
+            continue;
+        }
+        let wusuario = wide_string(&usuario);
+        let wdominio = dominio.as_deref().map(wide_string);
+        let mut token: HANDLE = NULL;
+        let entrou = unsafe {
+            LogonUserW(
+                wusuario.as_ptr(),
+                wdominio.as_ref().map_or(std::ptr::null(), |d| d.as_ptr()),
+                wsenha.as_ptr(),
+                LOGON32_LOGON_INTERACTIVE,
+                LOGON32_PROVIDER_DEFAULT,
+                &mut token,
+            )
+        };
+        if entrou == FALSE {
+            erro = IzideskErroDaConta::do_erro_do_windows(unsafe { GetLastError() });
+            if erro != IzideskErroDaConta::Senha {
+                break;
+            }
+            continue;
+        }
+        // A lista de grupos traz o Administradores mesmo no token filtrado pelo Controle de Conta
+        // de Usuário (lá ele vem só como "negar"): basta para saber se a conta é administradora.
+        let admin = is_user_token_admin(token).unwrap_or(false);
+        unsafe { CloseHandle(token) };
+        if !admin {
+            return Err(IzideskErroDaConta::NaoAdmin);
+        }
+        return Ok(IzideskConta { dominio, usuario });
+    }
+    Err(erro)
+}
+
+/// IZIDESK: roda [exe] com a conta conferida e, com [espera], espera ele terminar e devolve o
+/// código de saída. A janela do Windows que pede permissão (Controle de Conta de Usuário) aparece
+/// na tela da pessoa, que só clica em Sim.
+pub fn izidesk_roda_com_a_conta(
+    conta: &IzideskConta,
+    senha: &str,
+    exe: &str,
+    arg: &str,
+    espera: bool,
+) -> Result<u32, IzideskErroDaConta> {
+    use winapi::um::synchapi::WaitForSingleObject;
+    unsafe {
+        let wusuario = wide_string(&conta.usuario);
+        let wdominio = conta.dominio.as_deref().map(wide_string);
+        let wsenha = wide_string(senha);
         let cmd = if arg.is_empty() {
             format!("\"{}\"", exe)
         } else {
@@ -3763,9 +3898,9 @@ pub fn create_process_with_logon(user: &str, pwd: &str, exe: &str, arg: &str) ->
         let wexe = wide_string(exe);
         if FALSE
             == CreateProcessWithLogonW(
-                wuser.as_ptr(),
-                wpc.as_ptr(),
-                wpwd.as_ptr(),
+                wusuario.as_ptr(),
+                wdominio.as_ref().map_or(std::ptr::null(), |d| d.as_ptr()),
+                wsenha.as_ptr(),
                 LOGON_WITH_PROFILE,
                 wexe.as_ptr(),
                 wcmd.as_mut_ptr(),
@@ -3776,17 +3911,73 @@ pub fn create_process_with_logon(user: &str, pwd: &str, exe: &str, arg: &str) ->
                 &mut pi as *mut PROCESS_INFORMATION,
             )
         {
-            let last_error = GetLastError();
-            bail!(
-                "CreateProcessWithLogonW failed : \"{}\", error {}",
-                last_error_table
-                    .get(&last_error)
-                    .unwrap_or(&"Unknown error"),
-                io::Error::from_raw_os_error(last_error as _)
-            );
+            return Err(IzideskErroDaConta::do_erro_do_windows(GetLastError()));
         }
+        CloseHandle(pi.hThread);
+        let mut codigo: DWORD = 0;
+        if espera {
+            WaitForSingleObject(pi.hProcess, INFINITE);
+            if GetExitCodeProcess(pi.hProcess, &mut codigo) == FALSE {
+                codigo = 1;
+            }
+        }
+        CloseHandle(pi.hProcess);
+        Ok(codigo)
     }
-    return Ok(());
+}
+
+pub fn create_process_with_logon(user: &str, pwd: &str, exe: &str, arg: &str) -> ResultType<()> {
+    // IZIDESK (amostra teste7-v1): a conta é conferida antes (usuário nas quatro formas, senha e
+    // se é administradora), e a resposta vai em português para o Operador.
+    let conta = izidesk_confere_conta(user, pwd).map_err(|e| anyhow!(e.texto()))?;
+    izidesk_roda_com_a_conta(&conta, pwd, exe, arg, false).map_err(|e| anyhow!(e.texto()))?;
+    Ok(())
+}
+
+lazy_static::lazy_static! {
+    /// IZIDESK: a configuração que a instalação importa quando roda com a conta do administrador
+    /// (a do usuário do IZIDESK portátil, não a do administrador: senão a ID do motor mudaria).
+    static ref IZIDESK_CONFIG_DA_INSTALACAO: Mutex<Option<String>> = Mutex::new(None);
+}
+
+/// IZIDESK: a instalação pedida pelo suporte, rodando com a conta do administrador: importa a
+/// configuração do usuário do portátil ([config]) e não abre janela nem bandeja como o
+/// administrador (quem abre a versão instalada é o portátil, na conta da pessoa).
+pub fn izidesk_prepara_instalacao_pelo_suporte(config: &str) -> ResultType<()> {
+    validate_install_value(config)?;
+    // Só confere a forma: a conta do administrador (token filtrado) pode não enxergar a pasta da
+    // pessoa; quem lê o arquivo é o serviço, como sistema, durante a instalação.
+    if !Path::new(config).is_absolute() {
+        bail!("configuração do portátil inválida");
+    }
+    if let Ok(mut c) = IZIDESK_CONFIG_DA_INSTALACAO.lock() {
+        *c = Some(config.to_owned());
+    }
+    Ok(())
+}
+
+fn izidesk_instalacao_pelo_suporte() -> bool {
+    IZIDESK_CONFIG_DA_INSTALACAO
+        .lock()
+        .map(|c| c.is_some())
+        .unwrap_or(false)
+}
+
+/// IZIDESK: libera a leitura da pasta deste programa para a conta do administrador (o mesmo que o
+/// pedido de permissão do motor já faz), para ela poder rodá-lo.
+pub fn izidesk_libera_a_pasta_do_programa() -> ResultType<()> {
+    use winapi::um::winnt::{FILE_GENERIC_EXECUTE, FILE_GENERIC_READ};
+    let exe = std::env::current_exe()?;
+    let Some(pasta) = exe.parent() else {
+        bail!("pasta do programa desconhecida");
+    };
+    set_path_permission(pasta, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE)
+}
+
+/// IZIDESK: depois da instalação pedida pelo suporte com a conta do administrador, o portátil
+/// (na conta da pessoa) abre a versão instalada e a bandeja, como a instalação normal faz.
+pub fn izidesk_abre_a_instalada() {
+    run_after_run_cmds(false);
 }
 
 #[inline]
@@ -4786,7 +4977,14 @@ fn get_import_config(exe: &str) -> String {
         return "".to_string();
     }
     let exe = escape_nested_cmd_ampersands(exe);
-    let config_path = Config::file();
+    // IZIDESK: na instalação pedida pelo suporte com a conta do administrador, a configuração é a
+    // do usuário do portátil (a ID do motor continua a mesma).
+    let config_path = IZIDESK_CONFIG_DA_INSTALACAO
+        .lock()
+        .ok()
+        .and_then(|c| c.clone())
+        .map(PathBuf::from)
+        .unwrap_or_else(Config::file);
     let config_path = escape_nested_cmd_ampersands(config_path.to_str().unwrap_or(""));
     format!("
 sc stop {app_name}
@@ -4820,6 +5018,11 @@ sc start {app_name}
 }
 
 fn run_after_run_cmds(silent: bool) {
+    // IZIDESK: rodando com a conta do administrador (instalação pedida pelo suporte), nada de
+    // janela nem bandeja como ele; o portátil abre as duas na conta da pessoa.
+    if izidesk_instalacao_pelo_suporte() {
+        return;
+    }
     let (_, _, _, exe) = get_install_info();
     if !silent {
         log::debug!("Spawn new window");

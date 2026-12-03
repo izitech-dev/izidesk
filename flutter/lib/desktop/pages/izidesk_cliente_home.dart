@@ -152,6 +152,10 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
   String _fase = '';
   int _passo = 0;
   String _erro = '';
+  // A janela do Windows está pedindo permissão (a pessoa precisa clicar em Sim), e a instalação
+  // foi pedida pelo suporte, pelo Operador (amostra aprovada teste7-v1).
+  bool _esperandoSim = false;
+  bool _pedidoPeloSuporte = false;
   Timer? _passoTimer;
   Timer? _instalacaoTimer;
 
@@ -188,6 +192,18 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
 
   Future<void> _atualizar() async {
     _tique++;
+    // O técnico pediu a instalação pelo Operador (amostra teste7-v1): a janela acompanha, com o
+    // mesmo cartão do botão Instalar.
+    if (_fase.isEmpty && !_instalado) {
+      try {
+        final estado = await bind.mainGetCommon(key: 'izidesk-install-state');
+        if (mounted &&
+            _fase.isEmpty &&
+            (estado == 'esperando-sim' || estado == 'running')) {
+          _acompanharInstalacao();
+        }
+      } catch (_) {}
+    }
     try {
       // A ID da tela é a da Estação na Plataforma (9 dígitos, em três grupos), a mesma
       // que o Console usa. A ID do motor fica só por dentro.
@@ -311,20 +327,6 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
 
   void _instalar({bool soOServico = false}) {
     if (_fase == 'instalando') return;
-    setState(() {
-      _fase = 'instalando';
-      _passo = 0;
-      _erro = '';
-    });
-    _giro.repeat();
-    _passoTimer?.cancel();
-    _passoTimer = Timer.periodic(const Duration(milliseconds: 900), (t) {
-      if (!mounted || _fase != 'instalando' || _passo >= 3) {
-        t.cancel();
-        return;
-      }
-      setState(() => _passo++);
-    });
     if (soOServico) {
       // O IZIDESK está instalado, mas o serviço não: recria só o serviço.
       bind.mainGetCommon(key: 'izidesk-reparar-servico');
@@ -332,6 +334,37 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
       bind.installInstallMe(
           options: ' startmenu desktopicon', path: bind.installInstallPath());
     }
+    _acompanharInstalacao();
+  }
+
+  /// O cartão de instalação acompanha o andamento: esperando o Sim na janela do Windows (os passos
+  /// não andam), instalando, instalado ou não deu. Serve ao botão Instalar e à instalação pedida
+  /// pelo suporte.
+  void _acompanharInstalacao() {
+    setState(() {
+      _fase = 'instalando';
+      _passo = 0;
+      _erro = '';
+      _esperandoSim = false;
+      _pedidoPeloSuporte = false;
+    });
+    () async {
+      final origem = await bind.mainGetCommon(key: 'izidesk-install-origem');
+      if (mounted && _fase == 'instalando') {
+        setState(() => _pedidoPeloSuporte = origem == 'suporte');
+      }
+    }();
+    _giro.repeat();
+    _passoTimer?.cancel();
+    _passoTimer = Timer.periodic(const Duration(milliseconds: 900), (t) {
+      if (!mounted || _fase != 'instalando' || _passo >= 3) {
+        t.cancel();
+        return;
+      }
+      // Enquanto a janela do Windows pede permissão, nada está sendo instalado ainda.
+      if (_esperandoSim) return;
+      setState(() => _passo++);
+    });
     _instalacaoTimer?.cancel();
     _instalacaoTimer =
         Timer.periodic(const Duration(milliseconds: 400), (t) async {
@@ -340,6 +373,10 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
         t.cancel();
         return;
       }
+      final esperando = estado == 'esperando-sim';
+      if (esperando != _esperandoSim && _fase == 'instalando') {
+        setState(() => _esperandoSim = esperando);
+      }
       if (estado == 'done') {
         t.cancel();
         _passoTimer?.cancel();
@@ -347,6 +384,7 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
         setState(() {
           _passo = 3;
           _fase = 'feito';
+          _esperandoSim = false;
         });
       } else if (estado == 'cancelled' || estado == 'error') {
         t.cancel();
@@ -354,6 +392,7 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
         _giro.stop();
         setState(() {
           _fase = 'erro';
+          _esperandoSim = false;
           _erro = estado == 'cancelled'
               ? 'Instalação cancelada (permissão negada).'
               : 'Erro ao instalar. Avise o suporte.';
@@ -845,8 +884,9 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
   }
 
   Widget _instalacaoEmAndamento() {
-    final double cheio =
-        _passo < 3 ? (18 + ((_passo + 1) / 3 * 72).round()) / 100 : 0.9;
+    final double cheio = _esperandoSim
+        ? 0.08
+        : (_passo < 3 ? (18 + ((_passo + 1) / 3 * 72).round()) / 100 : 0.9);
     const passos = [
       'Copiando para Arquivos de Programas',
       'Configurando o acesso em segundo plano',
@@ -864,8 +904,47 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
         Text('Instalando o IZIDESK',
             style: _t(16, w: FontWeight.w800, c: _navy)),
         const SizedBox(height: 4),
-        Text('Deixando tudo pronto para o suporte remoto.',
-            textAlign: TextAlign.center, style: _t(12.5, c: _ink2)),
+        Text(
+            _pedidoPeloSuporte
+                ? 'O seu suporte pediu a instalação. O atendimento volta sozinho em seguida.'
+                : 'Deixando tudo pronto para o suporte remoto.',
+            textAlign: TextAlign.center,
+            style: _t(12.5, c: _ink2, lh: 17)),
+        // A janela do Windows pedindo permissão (amostra teste7-v1).
+        if (_esperandoSim) ...[
+          const SizedBox(height: 14),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFBF6EC),
+              border: Border.all(color: const Color(0xFFF0E2C4), width: 1),
+              borderRadius: BorderRadius.circular(11),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(top: 1),
+                  child: _icone(_icEscudo, 16, const Color(0xFF8A6D1F)),
+                ),
+                const SizedBox(width: 9),
+                Expanded(
+                  child: Text.rich(
+                    TextSpan(children: [
+                      const TextSpan(text: 'Clique em '),
+                      TextSpan(
+                          text: 'Sim',
+                          style: _t(12.5,
+                              w: FontWeight.w800, c: const Color(0xFF8A6D1F), lh: 17)),
+                      const TextSpan(text: ' na janela do Windows para continuar.'),
+                    ]),
+                    style: _t(12.5, w: FontWeight.w600, c: const Color(0xFF8A6D1F), lh: 17),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
         const SizedBox(height: 18),
         ClipRRect(
           borderRadius: BorderRadius.circular(99),
@@ -891,7 +970,8 @@ class _IzideskClienteHomeState extends State<IzideskClienteHome>
         const SizedBox(height: 18),
         for (var i = 0; i < passos.length; i++) ...[
           if (i > 0) const SizedBox(height: 11),
-          _passoDaInstalacao(passos[i], i < _passo, i == _passo),
+          _passoDaInstalacao(
+              passos[i], !_esperandoSim && i < _passo, !_esperandoSim && i == _passo),
         ],
       ],
     );

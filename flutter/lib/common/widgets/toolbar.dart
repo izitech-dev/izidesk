@@ -4,7 +4,10 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
-import 'package:flutter_hbb/common/izidesk_operador_visual.dart' show izideskOperador;
+import 'package:flutter_hbb/common/izidesk_operador_visual.dart'
+    show izideskOperador, izideskInstalando;
+import 'package:flutter_hbb/common/izidesk_operador_instalar.dart'
+    show izideskAbreInstalar, izideskPedePermissao, izideskPodeInstalar;
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/common/widgets/login.dart';
@@ -465,15 +468,33 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
   }
 
   List<TTextMenu> v = [];
+  // IZIDESK Operador (amostra aprovada teste7-v1): instalar o IZIDESK nesta Estação (o mesmo
+  // botão da barra), só no portátil novo.
+  if (izideskOperador &&
+      perms['keyboard'] != false &&
+      izideskPodeInstalar(ffi) &&
+      !izideskInstalando(ffi.id)) {
+    v.add(TTextMenu(
+        child: const Text('Instalar o IZIDESK nesta Estação'),
+        onPressed: () => izideskAbreInstalar(ffi)));
+  }
   // elevation
   if (isDefaultConn &&
       perms['keyboard'] != false &&
       ffi.elevationModel.showRequestMenu) {
     v.add(
       TTextMenu(
-          child: Text(translate('Request Elevation')),
-          onPressed: () =>
-              showRequestElevationDialog(sessionId, ffi.dialogManager)),
+          // IZIDESK Operador: "Permissão de administrador", com o bloco "Quem autoriza".
+          child: Text(izideskOperador
+              ? 'Permissão de administrador'
+              : translate('Request Elevation')),
+          onPressed: () {
+            if (izideskOperador) {
+              izideskPedePermissao(ffi);
+            } else {
+              showRequestElevationDialog(sessionId, ffi.dialogManager);
+            }
+          }),
     );
   }
   // osPassword

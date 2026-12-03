@@ -2768,6 +2768,10 @@ pub fn main_get_common(key: String) -> String {
         if key == "izidesk-install-state" {
             return crate::izidesk::install_state();
         }
+        // "suporte" quando a instalação foi pedida pelo Operador (amostra teste7-v1).
+        if key == "izidesk-install-origem" {
+            return crate::izidesk::origem_da_instalacao();
+        }
         if key == "izidesk-session-count" {
             #[cfg(windows)]
             return crate::izidesk::controlled_session_count().to_string();
@@ -2851,6 +2855,27 @@ pub fn main_get_common(key: String) -> String {
                             return "ok".to_owned();
                         }
                     }
+                }
+                return "".to_owned();
+            }
+            // IZIDESK Operador (amostra teste7-v1): instalar o IZIDESK na Estação. JSON com
+            // "sessao", "usuario", "senha" e "cancela". A senha vai direto para a conexão: não é
+            // gravada nem escrita em registro.
+            if let Some(pedido) = key.strip_prefix("izidesk-instalar:") {
+                let Ok(v) = serde_json::from_str::<serde_json::Value>(pedido) else {
+                    return "".to_owned();
+                };
+                let texto = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_owned();
+                let Ok(sessao) = SessionID::parse_str(texto("sessao").trim()) else {
+                    return "".to_owned();
+                };
+                if let Some(s) = crate::flutter::sessions::get_session_by_session_id(&sessao) {
+                    s.izidesk_instalar(
+                        texto("usuario").trim().to_owned(),
+                        texto("senha"),
+                        v.get("cancela").and_then(|x| x.as_bool()).unwrap_or(false),
+                    );
+                    return "ok".to_owned();
                 }
                 return "".to_owned();
             }

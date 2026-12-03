@@ -123,6 +123,9 @@ pub(super) fn run_cmds(cmds: impl Into<InstallCommands>, show: bool, tip: &str) 
             directory.display()
         ))
     })?;
+    // IZIDESK: a pessoa clicou em Sim na janela do Windows; a instalação começou (a janela do
+    // Cliente e o Operador saem de "Esperando o Sim").
+    crate::izidesk::autorizado();
     let exit_code = process.wait()?;
     // Cleanup must not change the result of an installation that already ran.
     match fs::symlink_metadata(&directory) {

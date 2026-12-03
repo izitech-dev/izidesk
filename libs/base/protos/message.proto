@@ -90,6 +90,9 @@ message LoginRequest {
   // Sem ele (Operador 2.0.0.23 e anteriores), a Estação faz como antes: lista e troca de sessão
   // só com uma conexão.
   bool izidesk_postos = 100;
+  // IZIDESK: o Operador instala o IZIDESK na Estação pela barra (izidesk_instalar) e acompanha o
+  // andamento (izidesk_instalacao). Sem ele, a Estação não manda o andamento (amostra teste7-v1).
+  bool izidesk_instalar = 101;
 }
 
 message Terminal {
@@ -851,6 +854,25 @@ message IzideskPosto {
   bool troca = 7;
 }
 
+// IZIDESK: o Operador pede a instalação do IZIDESK numa Estação com o IZIDESK portátil (amostra
+// aprovada teste7-v1). Sem usuário, a pessoa da Estação autoriza (clica em Sim); com usuário e
+// senha, a instalação roda com a conta desse administrador e a pessoa só clica em Sim. A senha é
+// usada uma vez e não fica guardada em lugar nenhum.
+message IzideskInstalar {
+  string usuario = 1;
+  string senha = 2;
+  // O técnico desistiu de esperar o Sim.
+  bool cancela = 3;
+}
+
+// IZIDESK: o andamento da instalação, da Estação para o Operador.
+message IzideskInstalacao {
+  // "esperando-sim", "instalando", "feito", "cancelada", "erro" ou "" (nada em andamento).
+  string estado = 1;
+  // Por que não instalou: "senha", "nao-admin", "logon-secundario", "conta" ou "".
+  string erro = 2;
+}
+
 // Query messages from peer.
 message MessageQuery {
   // The SwitchDisplay message of the target display.
@@ -908,6 +930,9 @@ message Misc {
     // aba nova ("Nova aba"); a Estação abre um posto se preciso e responde com izidesk_posto.
     uint32 izidesk_abre_posto = 61;
     IzideskPosto izidesk_posto = 62;
+    // IZIDESK: instalar o IZIDESK pelo Operador (amostra teste7-v1).
+    IzideskInstalar izidesk_instalar = 63;
+    IzideskInstalacao izidesk_instalacao = 64;
   }
 }
 

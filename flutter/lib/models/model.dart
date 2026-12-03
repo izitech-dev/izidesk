@@ -31,6 +31,7 @@ import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:flutter_hbb/utils/izidesk_miniaturas.dart';
 import 'package:flutter_hbb/utils/izidesk_salvar_como.dart';
 import 'package:flutter_hbb/common/izidesk_operador_visual.dart';
+import 'package:flutter_hbb/common/izidesk_operador_instalar.dart';
 import 'package:flutter_hbb/utils/http_service.dart' as http;
 import 'package:tuple/tuple.dart';
 import 'package:image/image.dart' as img2;
@@ -379,6 +380,12 @@ class FfiModel with ChangeNotifier {
       } else if (name == 'izidesk_sessoes') {
         // IZIDESK Operador: alguém entrou ou saiu do Windows na Estação.
         izideskAoReceberSessoes(peerId, sessionId, '${evt['sessoes'] ?? ''}');
+      } else if (name == 'izidesk_instalacao') {
+        // IZIDESK Operador: o andamento da instalação do IZIDESK na Estação (amostra teste7-v1).
+        if (parent.target != null) {
+          izideskAoReceberInstalacao(peerId, sessionId, parent.target!.dialogManager,
+              '${evt['estado'] ?? ''}', '${evt['erro'] ?? ''}');
+        }
       } else if (name == 'izidesk_posto') {
         // IZIDESK Operador: o motor que atende uma sessão (a "Nova aba" ou a troca que virou
         // um posto; amostra atendimentos-v1).
@@ -1021,10 +1028,20 @@ class FfiModel with ChangeNotifier {
       izideskTrazAbaParaFrente?.call(peerId);
     }
 
+    // IZIDESK Operador: a permissão de administrador e a janela de administrador da Estação
+    // (amostra teste7-v1).
+    if (izideskOperador &&
+        izideskTrataMensagemDePermissao(parent.target!, '$type', '$title', '$text')) {
+      return;
+    }
+
     if (type == 're-input-password') {
       // IZIDESK Operador: a senha vem da Plataforma; se a Estação a trocou, busca a atual e
       // entra de novo antes de mostrar o aviso.
       if (izideskOperador) {
+        // Voltando pela versão instalada (amostra teste7-v1): ela nasce com senha nova, que leva
+        // alguns segundos para chegar à Plataforma; as buscas seguem até o fim do prazo da volta.
+        if (izideskVoltandoDaInstalacao(peerId)) izideskEsqueceTentativasDeSenha(peerId);
         // Sem a senha atual depois de duas buscas: "A senha não foi aceita".
         void desiste() {
           izideskAvisoFinal(dialogManager,
@@ -1122,10 +1139,13 @@ class FfiModel with ChangeNotifier {
       final postoAbrindo = izideskPostoDe.containsKey(peerId) &&
           izideskTemVolta(peerId) &&
           text != 'Closed manually by the peer';
+      // A instalação pela barra (amostra teste7-v1): o portátil fecha ao terminar e a conexão
+      // cai; a volta é pela versão instalada.
+      final instalando = izideskOperador && izideskInstalando(peerId);
       if (izideskOperador &&
           title == 'Connection Error' &&
-          (hasRetry || _izideskQuedaDesde != null || postoAbrindo)) {
-        _izideskVolta(sessionId, peerId, dialogManager, hasRetry || postoAbrindo);
+          (hasRetry || _izideskQuedaDesde != null || postoAbrindo || instalando)) {
+        _izideskVolta(sessionId, peerId, dialogManager, hasRetry || postoAbrindo || instalando);
         return;
       }
       if (izideskOperador &&
@@ -1153,11 +1173,16 @@ class FfiModel with ChangeNotifier {
     }
     _timer?.cancel();
     _timer = null;
+    // A conexão caiu durante a instalação pela barra (amostra teste7-v1): a Estação está voltando
+    // pela versão instalada, que leva mais tempo (serviço novo, senha nova): 2 minutos.
+    final instalando = izideskInstalando(peerId);
+    if (instalando) izideskMarcaVoltandoDaInstalacao(peerId, sessionId);
+    final prazo = instalando ? kIzideskEsperaDaVoltaInstalada : const Duration(seconds: 60);
     // Já voltando, qualquer erro conta como mais uma tentativa até 1 minuto: no logoff, a Estação
     // fica uns segundos fora do servidor do IZIDESK, e o motor responde "Please try later" sem
     // oferecer nova tentativa (era o aviso final aos 19 s).
-    final tenta = hasRetry || !primeiraQueda;
-    if (!tenta || agora.difference(_izideskQuedaDesde!) > const Duration(seconds: 60)) {
+    final tenta = hasRetry || instalando || !primeiraQueda;
+    if (!tenta || agora.difference(_izideskQuedaDesde!) > prazo) {
       _izideskQuedaDesde = null;
       _izideskTentativas = 0;
       _reconnects = 1;
@@ -4652,8 +4677,12 @@ class FFI {
       ffiModel.cancelPendingRestoreTimer();
       ffiModel.resetRestartReconnectState();
       dialogManager.dismissAll();
-      // IZIDESK Operador: a imagem chegou; o cartão da volta sai.
-      if (izideskOperador) izideskAcabouAVolta(id);
+      // IZIDESK Operador: a imagem chegou; o cartão da volta sai (e, voltando pela versão
+      // instalada, "IZIDESK instalado na …", amostra teste7-v1).
+      if (izideskOperador) {
+        izideskAcabouAVolta(id);
+        izideskVoltouDaInstalacao(id);
+      }
       try {
         await canvasModel.updateViewStyle();
         await canvasModel.updateScrollStyle();

@@ -2482,6 +2482,10 @@ impl<T: InvokeUiSession> Remote<T> {
                     Some(misc::Union::IzideskPosto(posto)) => {
                         self.handler.izidesk_posto(&posto);
                     }
+                    // IZIDESK Operador: o andamento da instalação do IZIDESK na Estação.
+                    Some(misc::Union::IzideskInstalacao(instalacao)) => {
+                        self.handler.izidesk_instalacao(&instalacao);
+                    }
                     _ => {}
                 },
                 Some(message::Union::TestDelay(t)) => {

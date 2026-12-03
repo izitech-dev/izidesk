@@ -3880,6 +3880,8 @@ impl LoginConfigHandler {
             avatar,
             // IZIDESK: este Operador entende o izidesk_posto (dois atendimentos na mesma Estação).
             izidesk_postos: true,
+            // IZIDESK: este Operador instala o IZIDESK na Estação e acompanha o andamento.
+            izidesk_instalar: true,
             ..Default::default()
         };
         if self.skips_saved_password() {

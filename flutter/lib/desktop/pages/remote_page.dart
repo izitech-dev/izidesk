@@ -21,6 +21,7 @@ import '../../models/shortcut_model.dart';
 import '../../common/shared_state.dart';
 import '../../common/izidesk_operador_visual.dart'
     show IzideskCamadaDaVolta, izideskOperador, izideskMostraConectando, izideskTemVolta;
+import '../../common/izidesk_operador_instalar.dart' show IzideskCamadaDaInstalacao;
 import '../../utils/image.dart';
 import '../widgets/remote_toolbar.dart';
 import '../widgets/kb_layout_type_chooser.dart';
@@ -876,6 +877,8 @@ class _RemotePageState extends State<RemotePage>
       body: Stack(children: [
         Positioned.fill(child: corpo),
         Positioned.fill(child: IzideskCamadaDaVolta(motor: widget.id)),
+        // A instalação pela barra (amostra teste7-v1): "Esperando o Sim", "Instalando".
+        Positioned.fill(child: IzideskCamadaDaInstalacao(motor: widget.id)),
       ]),
     );
   }

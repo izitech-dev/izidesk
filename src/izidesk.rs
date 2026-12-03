@@ -5,15 +5,33 @@
 //! - "izidesk-session-count": quantas sessões de suporte controlam este computador;
 //! - "izidesk-copia": "atualizar" quando esta cópia é mais nova que o IZIDESK instalado;
 //! - "izidesk-servico": "rodando" ou "parado" (o serviço do IZIDESK instalado);
-//! - "izidesk-reparar-servico": recria o serviço do IZIDESK instalado (pede permissão).
+//! - "izidesk-reparar-servico": recria o serviço do IZIDESK instalado (pede permissão);
+//! - "izidesk-install-origem": "suporte" quando a instalação foi pedida pelo Operador.
+//!
+//! Instalar pelo Operador (amostra aprovada teste7-v1): o técnico pede a instalação pela barra da
+//! sessão; a pessoa autoriza (clica em Sim), ou a instalação roda com a conta de um administrador
+//! que o técnico informou (computador de domínio) e a pessoa só clica em Sim. O andamento vai para
+//! o Operador (`relato_da_instalacao`), que espera a Estação voltar pela versão instalada.
 
-use hbb_common::tokio;
-use std::sync::Mutex;
+use hbb_common::{log, tokio};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Mutex,
+};
 
 lazy_static::lazy_static! {
     static ref INSTALL_STATE: Mutex<String> = Mutex::new(String::new());
     static ref MODO_DA_COPIA: Mutex<String> = Mutex::new(String::new());
+    /// "" (pela janela do Cliente) ou "suporte" (pedida pelo Operador).
+    static ref ORIGEM_DA_INSTALACAO: Mutex<String> = Mutex::new(String::new());
+    /// Por que a instalação pedida pelo suporte não andou: "senha", "nao-admin",
+    /// "logon-secundario", "conta" ou "".
+    static ref ERRO_DA_INSTALACAO: Mutex<String> = Mutex::new(String::new());
 }
+
+/// Cada instalação começada ganha um número: o Operador vê o andamento de novo mesmo quando dois
+/// pedidos seguidos dão no mesmo estado.
+static GERACAO_DA_INSTALACAO: AtomicU64 = AtomicU64::new(0);
 
 /// O número da compilação deste programa (o último número da versão 2.0.0.N).
 pub fn compilacao() -> u32 {
@@ -100,7 +118,8 @@ pub fn versao_exibida() -> &'static str {
         .unwrap_or("2.0")
 }
 
-/// Estado da instalação: "" (nenhuma), "running", "done", "cancelled" ou "error".
+/// Estado da instalação: "" (nenhuma), "esperando-sim" (a janela do Windows pedindo permissão),
+/// "running", "done", "cancelled" ou "error".
 pub fn set_install_state(state: &str) {
     if let Ok(mut s) = INSTALL_STATE.lock() {
         *s = state.to_owned();
@@ -112,6 +131,207 @@ pub fn install_state() -> String {
         .lock()
         .map(|s| s.clone())
         .unwrap_or_default()
+}
+
+fn set_texto(m: &Mutex<String>, texto: &str) {
+    if let Ok(mut s) = m.lock() {
+        *s = texto.to_owned();
+    }
+}
+
+fn texto(m: &Mutex<String>) -> String {
+    m.lock().map(|s| s.clone()).unwrap_or_default()
+}
+
+/// "suporte" quando a instalação em andamento foi pedida pelo Operador.
+pub fn origem_da_instalacao() -> String {
+    texto(&ORIGEM_DA_INSTALACAO)
+}
+
+/// Uma instalação em andamento (ou terminada, com o programa saindo).
+pub fn instalacao_em_andamento() -> bool {
+    matches!(install_state().as_str(), "esperando-sim" | "running" | "done")
+}
+
+/// Começa uma instalação: a janela do Windows vai pedir permissão. [origem]: "" (janela do
+/// Cliente) ou "suporte".
+pub fn comeca_instalacao(origem: &str) {
+    GERACAO_DA_INSTALACAO.fetch_add(1, Ordering::SeqCst);
+    set_texto(&ORIGEM_DA_INSTALACAO, origem);
+    set_texto(&ERRO_DA_INSTALACAO, "");
+    set_install_state("esperando-sim");
+}
+
+/// A pessoa clicou em Sim na janela do Windows: a instalação começou.
+pub fn autorizado() {
+    if let Ok(mut s) = INSTALL_STATE.lock() {
+        if s.as_str() == "esperando-sim" {
+            *s = "running".to_owned();
+        }
+    }
+}
+
+/// O andamento para o Operador: (estado, erro, geração), no vocabulário de `IzideskInstalacao`.
+/// None quando não há nada a contar.
+pub fn relato_da_instalacao() -> Option<(String, String, u64)> {
+    let estado = match install_state().as_str() {
+        "esperando-sim" => "esperando-sim",
+        "running" => "instalando",
+        "done" => "feito",
+        "cancelled" => "cancelada",
+        "error" => "erro",
+        _ => "",
+    };
+    if estado.is_empty() {
+        return None;
+    }
+    Some((
+        estado.to_owned(),
+        texto(&ERRO_DA_INSTALACAO),
+        GERACAO_DA_INSTALACAO.load(Ordering::SeqCst),
+    ))
+}
+
+/// A instalação pedida pelo suporte não andou antes de começar (a conta não serve): o Operador
+/// recebe o motivo; a janela do Cliente nem chega a mostrar a instalação.
+#[cfg(windows)]
+fn nao_andou(erro: &str) {
+    GERACAO_DA_INSTALACAO.fetch_add(1, Ordering::SeqCst);
+    set_texto(&ORIGEM_DA_INSTALACAO, "suporte");
+    set_texto(&ERRO_DA_INSTALACAO, erro);
+    set_install_state("error");
+}
+
+/// O Operador pediu a instalação do IZIDESK (amostra aprovada teste7-v1). Sem [usuario], a pessoa
+/// autoriza na janela do Windows; com usuário e senha, a instalação roda com a conta desse
+/// administrador e a pessoa só clica em Sim. A senha não é gravada nem vai para o diário.
+#[cfg(windows)]
+pub fn instalar_pelo_suporte(conexao: i32, usuario: String, senha: String) {
+    if instalacao_em_andamento() || crate::platform::is_installed() {
+        crate::izidesk_diario::estacao(&format!(
+            "conexão #{conexao}: o suporte pediu a instalação, mas {}",
+            if crate::platform::is_installed() {
+                "o IZIDESK já está instalado"
+            } else {
+                "já há uma instalação em andamento"
+            }
+        ));
+        return;
+    }
+    if usuario.is_empty() {
+        crate::izidesk_diario::estacao(&format!(
+            "conexão #{conexao}: o suporte pediu a instalação do IZIDESK (a pessoa autoriza)"
+        ));
+        comeca_instalacao("suporte");
+        crate::ui_interface::install_me(
+            " startmenu desktopicon".to_owned(),
+            crate::ui_interface::install_path(),
+            false,
+            false,
+        );
+        return;
+    }
+    crate::izidesk_diario::estacao(&format!(
+        "conexão #{conexao}: o suporte pediu a instalação do IZIDESK com a conta de administrador {usuario}"
+    ));
+    std::thread::spawn(move || instala_com_a_conta(usuario, senha));
+}
+
+/// A instalação com a conta do administrador: confere a conta, roda este programa com ela
+/// (`--izidesk-instala-pelo-suporte`) e espera. A pessoa clica em Sim na janela do Windows.
+#[cfg(windows)]
+fn instala_com_a_conta(usuario: String, senha: String) {
+    use crate::platform::windows as w;
+    let conta = match w::izidesk_confere_conta(&usuario, &senha) {
+        Ok(conta) => conta,
+        Err(e) => {
+            crate::izidesk_diario::estacao(&format!(
+                "a instalação com a conta {usuario} não começou: {}",
+                e.texto()
+            ));
+            nao_andou(e.codigo());
+            return;
+        }
+    };
+    let (Ok(exe), config) = (std::env::current_exe(), hbb_common::config::Config::file()) else {
+        nao_andou("");
+        return;
+    };
+    if let Err(e) = w::izidesk_libera_a_pasta_do_programa() {
+        log::warn!("IZIDESK: não liberou a pasta do programa para a conta do administrador: {e}");
+    }
+    comeca_instalacao("suporte");
+    // A janela do Windows aparece para a conta do administrador, em outro processo: a instalação
+    // começou quando o programa instalado aparece na pasta.
+    std::thread::spawn(|| {
+        let (_, _, _, instalado) = crate::platform::get_install_info();
+        while install_state() == "esperando-sim" {
+            if std::path::Path::new(&instalado).exists() {
+                autorizado();
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+    });
+    let arg = format!("--izidesk-instala-pelo-suporte \"{}\"", config.to_string_lossy());
+    match w::izidesk_roda_com_a_conta(&conta, &senha, &exe.to_string_lossy(), &arg, true) {
+        Ok(0) => {
+            crate::izidesk_diario::estacao(&format!(
+                "IZIDESK instalado com a conta de administrador {usuario}; abrindo a versão instalada"
+            ));
+            set_install_state("done");
+            w::izidesk_abre_a_instalada();
+            // Dá tempo de o Operador saber que terminou (o andamento vai a cada segundo) e de a
+            // janela mostrar "Instalado com sucesso" antes de sair.
+            std::thread::sleep(std::time::Duration::from_millis(2500));
+            std::process::exit(0);
+        }
+        Ok(2) => {
+            crate::izidesk_diario::estacao("a instalação não foi autorizada na janela do Windows");
+            set_install_state("cancelled");
+        }
+        Ok(codigo) => {
+            crate::izidesk_diario::estacao(&format!(
+                "a instalação com a conta {usuario} não terminou (código {codigo})"
+            ));
+            set_install_state("error");
+        }
+        Err(e) => {
+            crate::izidesk_diario::estacao(&format!(
+                "a instalação com a conta {usuario} não começou: {}",
+                e.texto()
+            ));
+            nao_andou(e.codigo());
+        }
+    }
+}
+
+/// `--izidesk-instala-pelo-suporte <configuração>`: este programa, rodando com a conta do
+/// administrador, instala o IZIDESK importando a configuração do usuário do portátil. Sai com 0
+/// (instalou), 2 (a janela do Windows foi recusada) ou 1 (não deu).
+#[cfg(windows)]
+pub fn instala_como_administrador(config: &str) -> i32 {
+    if !hbb_common::config::is_incoming_only() {
+        return 1;
+    }
+    if let Err(e) = crate::platform::windows::izidesk_prepara_instalacao_pelo_suporte(config) {
+        log::error!("IZIDESK: instalação pelo suporte: {e}");
+        return 1;
+    }
+    match crate::platform::windows::install_me(" startmenu desktopicon", "".to_owned(), true, false) {
+        Ok(()) => 0,
+        Err(err) => {
+            log::error!("IZIDESK: instalação pelo suporte: {err:#}");
+            let recusada = err
+                .downcast_ref::<::windows::core::Error>()
+                .is_some_and(|e| e.code() == ::windows::Win32::Foundation::ERROR_CANCELLED.to_hresult());
+            if recusada {
+                2
+            } else {
+                1
+            }
+        }
+    }
 }
 
 /// Quantas sessões de suporte estão controlando este computador agora.

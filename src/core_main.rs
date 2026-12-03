@@ -332,6 +332,16 @@ pub fn core_main() -> Option<CoreMainAction> {
                     .show()
                     .ok();
                 return None;
+            } else if args[0] == "--izidesk-instala-pelo-suporte" {
+                // IZIDESK (amostra teste7-v1): rodando com a conta do administrador que o técnico
+                // informou; instala importando a configuração do usuário do portátil.
+                if config::is_disable_installation() {
+                    std::process::exit(1);
+                }
+                let codigo = crate::izidesk::instala_como_administrador(
+                    args.get(1).map(String::as_str).unwrap_or(""),
+                );
+                std::process::exit(codigo);
             } else if args[0] == "--uninstall-cert" {
                 #[cfg(windows)]
                 hbb_common::allow_err!(crate::platform::windows::uninstall_cert());
