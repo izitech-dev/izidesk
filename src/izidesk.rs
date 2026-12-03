@@ -356,12 +356,13 @@ fn instala_com_a_conta(usuario: String, senha: String) {
                 "IZIDESK instalado com a conta de administrador {usuario}; abrindo a versão instalada"
             ));
             set_install_state("done");
-            // A mesma espera do Instalar da janela do Cliente. A versão instalada abre depois
-            // (o comando espera 2 s): com este portátil ainda aberto, ela só traria a janela dele
-            // para a frente e sairia.
-            std::thread::sleep(std::time::Duration::from_millis(1500));
-            fecha_processos_filhos();
+            // A mesma ordem do Instalar da janela do Cliente: a versão instalada e a bandeja já
+            // (a janela abre ~2 s depois, com este portátil já fechado), e a saída 1,5 s depois.
+            // Abrir só no fim arriscaria não abrir nada: a versão instalada que sobe pelo serviço
+            // fecha este portátil logo que acha o canal dele ocupado.
             w::izidesk_abre_a_instalada();
+            std::thread::sleep(std::time::Duration::from_millis(1200));
+            fecha_processos_filhos();
             std::process::exit(0);
         }
         Ok(2) => {

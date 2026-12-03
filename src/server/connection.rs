@@ -2022,6 +2022,12 @@ impl Connection {
             {
                 platform_additions.insert("izidesk_instalar".into(), json!(true));
             }
+            // IZIDESK (amostra teste7-v1): quem atende é o portátil (ainda que a cópia instalada
+            // já exista, no meio da instalação): o Operador só diz "IZIDESK instalado" quando
+            // volta pela versão instalada.
+            if config::is_incoming_only() && !crate::platform::is_cur_exe_the_installed() {
+                platform_additions.insert("izidesk_portatil".into(), json!(true));
+            }
             if crate::platform::is_installed() {
                 platform_additions.extend(virtual_display_manager::get_platform_additions());
             }
@@ -5080,6 +5086,32 @@ impl Connection {
 
     #[cfg(windows)]
     async fn handle_elevation_request(&mut self, para: portable_client::StartPara) {
+        // IZIDESK (amostra teste7-v1): o diário registra o pedido, o usuário usado (nunca a
+        // senha) e o resultado.
+        let conexao = self.inner.id();
+        let diario = config::is_incoming_only();
+        if diario {
+            crate::izidesk_diario::estacao(&format!(
+                "conexão #{conexao}: o técnico pediu a permissão de administrador ({})",
+                match &para {
+                    portable_client::StartPara::Logon(usuario, _) =>
+                        format!("com a conta {}", usuario.trim()),
+                    _ => "a pessoa autoriza".to_owned(),
+                }
+            ));
+        }
+        let relata = move |err: &str| {
+            if diario {
+                crate::izidesk_diario::estacao(&format!(
+                    "conexão #{conexao}: permissão de administrador: {}",
+                    if err.is_empty() {
+                        "a janela do Windows apareceu; esperando o Sim".to_owned()
+                    } else {
+                        format!("não foi pedida ({err})")
+                    }
+                ));
+            }
+        };
         let mut err;
         if !self.keyboard {
             err = "No permission".to_string();
@@ -5095,6 +5127,7 @@ impl Connection {
                         let err = portable_client::start_portable_service(para)
                             .err()
                             .map_or("".to_string(), |e| e.to_string());
+                        relata(&err);
                         let mut misc = Misc::new();
                         misc.set_elevation_response(err);
                         let mut msg = Message::new();
@@ -5109,6 +5142,7 @@ impl Connection {
                     .map_or("".to_string(), |e| e.to_string());
             }
         }
+        relata(&err);
 
         let mut misc = Misc::new();
         misc.set_elevation_response(err);
@@ -6109,6 +6143,14 @@ impl Connection {
         if self.authorized {
             let p = &mut self.portable;
             if Some(running) != p.last_running {
+                // IZIDESK (amostra teste7-v1): o Sim da permissão de administrador, no diário.
+                #[cfg(windows)]
+                if running && p.last_running == Some(false) && config::is_incoming_only() {
+                    crate::izidesk_diario::estacao(&format!(
+                        "conexão #{}: permissão de administrador liberada",
+                        self.inner.id()
+                    ));
+                }
                 p.last_running = Some(running);
                 let mut misc = Misc::new();
                 misc.set_portable_service_running(running);

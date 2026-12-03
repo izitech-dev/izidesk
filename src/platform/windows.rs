@@ -3255,6 +3255,15 @@ pub fn elevate_or_run_as_system(is_setup: bool, is_elevate: bool, is_run_as_syst
                             std::process::exit(0);
                         } else {
                             log::error!("Failed to elevate, error {}", io::Error::last_os_error());
+                            // IZIDESK (amostra teste7-v1): o Não da permissão de administrador,
+                            // no diário.
+                            if crate::portable_service::has_portable_service_shmem_arg()
+                                && hbb_common::config::is_incoming_only()
+                            {
+                                crate::izidesk_diario::estacao(
+                                    "permissão de administrador: a janela do Windows foi fechada sem o Sim",
+                                );
+                            }
                         }
                     }
                 }

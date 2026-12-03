@@ -1755,7 +1755,7 @@ Future<void> izideskAvisoFinal(
             ? 'O IZIDESK buscou a senha atual da $nome na Plataforma duas vezes e a Estação '
                 'recusou. Feche esta aba e conecte de novo pelo ID.'
             : daInstalacao
-                ? '$nome parou de responder e o IZIDESK tentou voltar por 2 minutos, depois da '
+                ? '$nome parou de responder e o IZIDESK tentou voltar por 2 minutos, durante a '
                     'instalação. Ela pode ter sido desligada ou ficado sem internet.'
                 : '$nome parou de responder e o IZIDESK tentou voltar por 1 minuto. Ela pode ter '
                     'sido desligada ou ficado sem internet.',

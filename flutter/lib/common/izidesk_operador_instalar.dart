@@ -569,6 +569,13 @@ void izideskAoReceberInstalacao(
       // (Voltando, também vale: o relato veio do portátil, numa conexão nova.)
       _izTira(motor);
       izideskDiario('$nome: instalação: $estado${erro.isEmpty ? '' : ' ($erro)'}');
+      // O técnico já tinha parado de esperar: o fim fica só no diário.
+      final cancelou = _izCancelouEm[motor];
+      if (atual == null &&
+          cancelou != null &&
+          DateTime.now().difference(cancelou) < kIzideskEsperaDoSim) {
+        return;
+      }
       if (ffi != null) _izAvisoDeErro(ffi, estado == 'cancelada' ? 'cancelada' : erro);
       return;
   }
@@ -580,8 +587,13 @@ void izideskMarcaVoltandoDaInstalacao(String motor, SessionID sessionId, {bool f
   final atual = izideskInstalacoes.value[motor];
   if (atual == null || atual.etapa == 'voltando') return;
   if (atual.etapa != 'instalando' && atual.etapa != 'sim' && !feito) return;
-  izideskDiario('${izideskNomeDaEstacao(motor)}: instalação: feita; esperando a Estação voltar '
-      'pela versão instalada');
+  final nome = izideskNomeDaEstacao(motor);
+  izideskDiario(feito
+      ? '$nome: instalação: feita; esperando a Estação voltar pela versão instalada'
+      : atual.etapa == 'sim'
+          ? '$nome: instalação: a conexão caiu esperando o Sim; esperando a Estação voltar'
+          : '$nome: instalação: a conexão caiu instalando; esperando a Estação voltar pela '
+              'versão instalada');
   final i = atual.em('voltando');
   _izMuda(motor, i);
   _izPrazo(motor, kIzideskEsperaDaVoltaInstalada + const Duration(seconds: 10), () {
@@ -616,8 +628,11 @@ void izideskVoltouDaInstalacao(String motor) {
   // Só é "instalado" se quem voltou é a versão instalada (a informação dela chega antes da
   // imagem). Voltou o portátil: a Estação conta de novo o andamento (o relato pode chegar antes
   // ou logo depois da imagem); se ele já avisou que terminou, vai sair em instantes.
+  // (No meio da instalação, a cópia em Arquivos de Programas já existe e o portátil também se diz
+  // instalado: por isso a marca "izidesk_portatil".)
   final FFI? ffi = Get.isRegistered<FFI>(tag: motor) ? Get.find<FFI>(tag: motor) : null;
-  if (ffi == null || !ffi.ffiModel.pi.isInstalled) {
+  final pi = ffi?.ffiModel.pi;
+  if (pi == null || !pi.isInstalled || pi.platformAdditions['izidesk_portatil'] == true) {
     final feito = _izFeitoEm[motor];
     if (feito != null && DateTime.now().difference(feito) < const Duration(seconds: 15)) {
       izideskDiario('$nome: instalação: a Estação voltou pelo portátil, que está saindo');
