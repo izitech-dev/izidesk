@@ -4289,7 +4289,10 @@ impl Connection {
                                 }
                                 return false;
                             }
-                            if de_outro_motor && !self.lr.izidesk_postos {
+                            if de_outro_motor
+                                && !self.lr.izidesk_postos
+                                && self.file_transfer.is_none()
+                            {
                                 // Operador antigo, sessão que outro IZIDESK atende: não troca
                                 // (seriam dois IZIDESK nela). A conexão cai, como numa troca; o
                                 // Operador volta aqui e, depois de pedir de novo, oferece outra
@@ -7301,20 +7304,18 @@ mod raii {
                 .count()
         }
 
-        /// IZIDESK: conexões de tela de OUTRO Operador (outro técnico atendendo aqui). Uma conexão
-        /// do mesmo Operador (a mesma ID e o mesmo nome) é sobra desta aba: a volta dela, ou a
-        /// aba fechada e aberta de novo antes de a conexão antiga cair (o Operador tem uma aba
-        /// só por motor). A Transferência de arquivos não é tela.
+        /// IZIDESK: conexões de tela de OUTRA sessão do Operador (outro técnico atendendo aqui).
+        /// A volta da mesma aba (a conexão antiga ainda contada até cair) tem a mesma chave e não
+        /// conta; a Transferência de arquivos não é tela. (A ID e o nome não bastam para separar
+        /// técnicos: o nome do Operador é fixo e a ID sai da placa de rede, igual em duas contas
+        /// do mesmo computador. Uma aba fechada e aberta de novo antes de a conexão antiga cair
+        /// conta como outra por alguns segundos: a lista aparece uma vez.)
         pub fn izidesk_outras_telas(key: &SessionKey) -> usize {
             AUTHED_CONNS
                 .lock()
                 .unwrap()
                 .iter()
-                .filter(|c| {
-                    c.conn_type == AuthConnType::Remote
-                        && (c.session_key.peer_id != key.peer_id
-                            || c.session_key.name != key.name)
-                })
+                .filter(|c| c.conn_type == AuthConnType::Remote && &c.session_key != key)
                 .count()
         }
 
