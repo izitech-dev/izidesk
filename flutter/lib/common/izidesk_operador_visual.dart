@@ -1283,6 +1283,110 @@ class IzTeclas extends StatelessWidget {
   }
 }
 
+/// Uma lista que rola e esmaece o topo e o pé quando há mais itens para cima ou para baixo, com
+/// uma margem à direita para a barra de rolagem, que fica fora do esmaecido (amostra
+/// acabamento-v1, item 1: "Quem você vai atender?").
+class IzListaQueEsmaece extends StatefulWidget {
+  final Widget child;
+  final double esmaecido;
+  const IzListaQueEsmaece({Key? key, required this.child, this.esmaecido = 22})
+      : super(key: key);
+
+  @override
+  State<IzListaQueEsmaece> createState() => _IzListaQueEsmaeceState();
+}
+
+class _IzListaQueEsmaeceState extends State<IzListaQueEsmaece> {
+  final ScrollController _rolagem = ScrollController();
+  bool _haEmCima = false;
+  bool _haEmbaixo = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _rolagem.addListener(_mede);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _mede());
+  }
+
+  @override
+  void dispose() {
+    _rolagem.removeListener(_mede);
+    _rolagem.dispose();
+    super.dispose();
+  }
+
+  void _mede() {
+    if (!mounted || !_rolagem.hasClients) return;
+    final p = _rolagem.position;
+    final emCima = p.pixels > 0.5;
+    final embaixo = p.pixels < p.maxScrollExtent - 0.5;
+    if (emCima != _haEmCima || embaixo != _haEmbaixo) {
+      setState(() {
+        _haEmCima = emCima;
+        _haEmbaixo = embaixo;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final lista = ScrollConfiguration(
+      // A barra fica por fora do esmaecido (o Scrollbar de baixo): aqui dentro, nenhuma.
+      behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+      child: NotificationListener<ScrollMetricsNotification>(
+        onNotification: (_) {
+          WidgetsBinding.instance.addPostFrameCallback((_) => _mede());
+          return false;
+        },
+        child: SingleChildScrollView(
+          controller: _rolagem,
+          padding: const EdgeInsets.only(right: 14),
+          child: widget.child,
+        ),
+      ),
+    );
+    return Scrollbar(
+      controller: _rolagem,
+      child: ShaderMask(
+        blendMode: BlendMode.dstIn,
+        shaderCallback: (r) {
+          final double f =
+              r.height <= 0 ? 0.0 : (widget.esmaecido / r.height).clamp(0.0, 0.5).toDouble();
+          return LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [
+              _haEmCima ? Colors.transparent : Colors.black,
+              Colors.black,
+              Colors.black,
+              _haEmbaixo ? Colors.transparent : Colors.black,
+            ],
+            stops: [0, f, 1 - f, 1],
+          ).createShader(r);
+        },
+        child: lista,
+      ),
+    );
+  }
+}
+
+/// Tamanho de arquivo como no Brasil: 512 KB, 3,8 MB, 1,2 GB (amostra acabamento-v1, item 5).
+String izTamanho(num bytes) {
+  final b = bytes.toDouble();
+  if (b < 1024) return '${b.round()} B';
+  if (b < 1024 * 1024) return '${(b / 1024).round()} KB';
+  final mb = b / (1024 * 1024);
+  final texto =
+      mb < 1024 ? '${mb.toStringAsFixed(1)} MB' : '${(mb / 1024).toStringAsFixed(1)} GB';
+  return texto.replaceAll('.', ',');
+}
+
+/// Data e hora como no Brasil: 02/12/2026 10:05 (amostra acabamento-v1, item 5).
+String izDataHora(DateTime d) {
+  String dois(int n) => n.toString().padLeft(2, '0');
+  return '${dois(d.day)}/${dois(d.month)}/${d.year} ${dois(d.hour)}:${dois(d.minute)}';
+}
+
 /// O campo de texto dos diálogos do Operador (Renomear, Nova pasta): altura 40, borda que fica
 /// ciano com o foco.
 class IzCampo extends StatelessWidget {
@@ -1325,6 +1429,8 @@ class IzCampo extends StatelessWidget {
           hintStyle: izTexto(13.6, c.apagado),
           filled: true,
           fillColor: c.surf,
+          // Sem o cinza do tema com o mouse em cima (amostra acabamento-v1, item 4).
+          hoverColor: Colors.transparent,
           contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
           enabledBorder: borda(c.linha2, 1),
           border: borda(c.linha2, 1),
@@ -1392,6 +1498,7 @@ ThemeData izideskTemaDosControles(BuildContext context) {
       isDense: true,
       filled: true,
       fillColor: c.surf,
+      hoverColor: Colors.transparent,
       hintStyle: izTexto(13.6, c.apagado),
       contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
       border: borda(c.linha2, 1),
@@ -1660,7 +1767,7 @@ class _IzEscolhaDeSessao extends StatelessWidget {
             ],
           ),
           Flexible(
-            child: SingleChildScrollView(
+            child: IzListaQueEsmaece(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [

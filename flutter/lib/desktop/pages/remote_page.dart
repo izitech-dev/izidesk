@@ -1457,10 +1457,19 @@ class _ImagePaintState extends State<ImagePaint> {
         ],
       );
     }
+    // IZIDESK Operador: a barra da tela da Estação (Rolagem em "Barra de rolagem") no desenho das
+    // outras barras, translúcida e com um contorno claro para aparecer sobre qualquer imagem
+    // (amostra acabamento-v1, item 1).
+    final operador = izideskOperador;
+    const izBorda = StadiumBorder(side: BorderSide(color: Color(0x8CFFFFFF), width: 1));
     if (layoutSize.width < size.width) {
       widget = RawScrollbar(
-        thickness: kScrollbarThickness,
-        thumbColor: Colors.grey,
+        thickness: operador ? 7.0 : kScrollbarThickness,
+        thumbColor: operador ? const Color(0x8C0B1B33) : Colors.grey,
+        shape: operador ? izBorda : null,
+        crossAxisMargin: operador ? 3.0 : 0.0,
+        mainAxisMargin: operador ? 3.0 : 0.0,
+        minThumbLength: operador ? 36.0 : 18.0,
         controller: horizontal,
         thumbVisibility: false,
         trackVisibility: false,
@@ -1472,8 +1481,12 @@ class _ImagePaintState extends State<ImagePaint> {
     }
     if (layoutSize.height < size.height) {
       widget = RawScrollbar(
-        thickness: kScrollbarThickness,
-        thumbColor: Colors.grey,
+        thickness: operador ? 7.0 : kScrollbarThickness,
+        thumbColor: operador ? const Color(0x8C0B1B33) : Colors.grey,
+        shape: operador ? izBorda : null,
+        crossAxisMargin: operador ? 3.0 : 0.0,
+        mainAxisMargin: operador ? 3.0 : 0.0,
+        minThumbLength: operador ? 36.0 : 18.0,
         controller: vertical,
         thumbVisibility: false,
         trackVisibility: false,

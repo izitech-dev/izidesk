@@ -72,6 +72,7 @@ jobs:
             lib/utils/multi_window_manager.dart \
             lib/utils/izidesk_miniaturas.dart \
             lib/utils/izidesk_registro_de_erros.dart \
+            lib/utils/izidesk_salvar_como.dart \
             lib/models/state_model.dart \
             lib/models/shortcut_model.dart \
             lib/models/model.dart \

@@ -217,6 +217,8 @@ class ChatPage extends StatelessWidget implements PageShape {
               hintStyle: izTexto(13, c.apagado),
               filled: true,
               fillColor: c.surf,
+              // Sem o cinza do tema com o mouse em cima (amostra acabamento-v1, item 4).
+              hoverColor: Colors.transparent,
               contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
               border: borda(c.linha2, 1),
               enabledBorder: borda(c.linha2, 1),
@@ -245,8 +247,11 @@ class ChatPage extends StatelessWidget implements PageShape {
             showTime: false,
             maxWidth: constraints.maxWidth * 0.8,
             messagePadding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+            // A margem à direita é o lugar da barra de rolagem (amostra acabamento-v1, item 1).
+            marginDifferentAuthor: const EdgeInsets.only(top: 15, right: 8),
+            marginSameAuthor: const EdgeInsets.only(top: 2, right: 8),
             top: (message, previous, next) {
-              final minha = message.user.id.isBlank!;
+              final minha = message.user.id == chatModel.me.id;
               final quem = minha
                   ? 'Você'
                   : (message.user.firstName?.isNotEmpty == true
@@ -259,12 +264,14 @@ class ChatPage extends StatelessWidget implements PageShape {
               );
             },
             messageTextBuilder: (message, _, __) {
-              final minha = message.user.id.isBlank!;
+              final minha = message.user.id == chatModel.me.id;
               return Text(message.text,
                   style: izTexto(13, minha ? c.cianoTinta : c.texto, lh: 18));
             },
             messageDecorationBuilder: (message, previous, next) {
-              final minha = message.user.id.isBlank!;
+              // As suas mensagens: o `me` do motor tem id próprio (um UUID), nunca vazio
+              // (Teste 6, amostra acabamento-v1, item 4).
+              final minha = message.user.id == chatModel.me.id;
               return BoxDecoration(
                 color: minha ? c.ciano : c.surf,
                 border: minha ? null : Border.all(color: c.linha, width: 1),

@@ -29,6 +29,7 @@ import 'package:flutter_hbb/models/terminal_model.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:flutter_hbb/utils/izidesk_miniaturas.dart';
+import 'package:flutter_hbb/utils/izidesk_salvar_como.dart';
 import 'package:flutter_hbb/common/izidesk_operador_visual.dart';
 import 'package:flutter_hbb/utils/http_service.dart' as http;
 import 'package:tuple/tuple.dart';
@@ -555,12 +556,19 @@ class FfiModel with ChangeNotifier {
         close();
         Future.delayed(Duration.zero, () async {
           final ts = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-          String? outputFile = await FilePicker.platform.saveFile(
-            dialogTitle: '${translate('Save as')}...',
-            fileName: 'screenshot_$ts.png',
-            allowedExtensions: ['png'],
-            type: FileType.custom,
-          );
+          // IZIDESK Operador: o "Salvar como" do Windows com o nome e o tipo em português
+          // (amostra acabamento-v1, item 6). O motor passava "screenshot_<número>" e
+          // "Files (*.png)".
+          String? outputFile = izideskOperador && isWindows
+              ? await izideskSalvarPngComo(
+                  nomeSugerido: izideskNomeDaCaptura(
+                      izideskNomeDaEstacao(peerId), DateTime.now()))
+              : await FilePicker.platform.saveFile(
+                  dialogTitle: '${translate('Save as')}...',
+                  fileName: 'screenshot_$ts.png',
+                  allowedExtensions: ['png'],
+                  type: FileType.custom,
+                );
           if (outputFile == null) {
             bind.sessionHandleScreenshot(sessionId: sessionId, action: '2');
           } else {

@@ -37,10 +37,16 @@ import '../../common/izidesk_operador_visual.dart'
         izideskMostraConectando,
         izideskMostraDialogo,
         IzBotaoDoDialogo,
-        IzCampo;
+        IzCampo,
+        izTamanho,
+        izDataHora;
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../widgets/popup_menu.dart';
+
+// IZIDESK Operador: as larguras fixas das colunas Modificado e Tamanho (amostra acabamento-v1).
+const double _izLarguraDaData = 116;
+const double _izLarguraDoTamanho = 88;
 
 /// status of location bar
 enum LocationStatus {
@@ -505,12 +511,77 @@ class _FileManagerPageState extends State<FileManagerPage>
     );
   }
 
+  /// O último pedaço de um caminho, com \ ou / (o da Estação pode ser de outro sistema).
+  static String _izUltimoPedaco(String caminho) {
+    final partes = caminho.split(RegExp(r'[\\/]'))..removeWhere((p) => p.isEmpty);
+    return partes.isEmpty ? caminho : partes.last;
+  }
+
+  /// O caminho sem o último pedaço (a pasta de um arquivo).
+  static String _izPastaDe(String caminho) {
+    final i = caminho.lastIndexOf(RegExp(r'[\\/]'));
+    return i <= 0 ? caminho : caminho.substring(0, i);
+  }
+
+  /// O andamento da fila em português (amostra acabamento-v1, item 5): "62% · 3,4 MB/s",
+  /// "3 de 5 arquivos · …", "Concluído · 1 arquivo · 3,8 MB".
+  static String _izEstadoDaFila(JobProgress item) {
+    final pct = '${(item.percent * 100).toStringAsFixed(0)}%';
+    String quantos(int n) => n == 1 ? '1 arquivo' : '$n arquivos';
+    final apagando = item.type == JobType.deleteDir || item.type == JobType.deleteFile;
+    if (item.err == 'cancel') return 'Cancelado';
+    if (apagando) {
+      if (item.state == JobState.done) return 'Apagado';
+      if (item.state == JobState.error) return 'Não foi possível apagar';
+      return 'Apagando…';
+    }
+    if (item.state == JobState.inProgress) {
+      final partes = <String>[];
+      if (item.fileCount > 1) {
+        var feitos = item.recvJobRes ? item.fileNum + 1 : item.fileNum;
+        if (feitos > item.fileCount) feitos = item.fileCount;
+        partes.add('$feitos de ${item.fileCount} arquivos');
+      }
+      partes.add(pct);
+      if (item.recvJobRes) partes.add('${izTamanho(item.speed)}/s');
+      return partes.join(' · ');
+    }
+    if (item.state == JobState.none) return 'Aguardando';
+    if (item.state == JobState.paused) return 'Pausado · $pct';
+    if (item.state == JobState.error) return 'Erro na transferência';
+    if (item.err == 'skipped') return 'Pulado';
+    final total = item.totalSize > 0 ? ' · ${izTamanho(item.totalSize)}' : '';
+    return 'Concluído · ${quantos(item.fileCount > 0 ? item.fileCount : 1)}$total';
+  }
+
   Widget _izLinhaDaFila(IzCores c, JobProgress item, int index) {
     final emCurso = item.type == JobType.transfer && item.state == JobState.inProgress;
     final apagando = item.type == JobType.deleteDir || item.type == JobType.deleteFile;
-    final estado = emCurso
-        ? '${item.percentText}${item.recvJobRes ? ' · ${readableFileSize(item.speed)}/s' : ''}'
-        : item.getStatus();
+    final concluido = item.type == JobType.transfer &&
+        item.state == JobState.done &&
+        item.err != 'cancel' &&
+        item.err != 'skipped';
+    final estado = _izEstadoDaFila(item);
+    // O nome do arquivo e a pasta para onde vai, em vez do caminho inteiro.
+    final nome = item.fileName.isNotEmpty ? item.fileName : _izUltimoPedaco(item.jobName);
+    final destino = item.izPastaDeDestino.isNotEmpty
+        ? item.izPastaDeDestino
+        : (item.to.isNotEmpty ? _izPastaDe(item.to) : '');
+    Widget? barra;
+    if (item.type == JobType.transfer &&
+        (emCurso || concluido || item.state == JobState.none || item.state == JobState.paused)) {
+      barra = ClipRRect(
+        borderRadius: BorderRadius.circular(3),
+        child: LinearProgressIndicator(
+          value: concluido ? 1.0 : (item.state == JobState.none ? 0.0 : item.percent),
+          minHeight: 6,
+          backgroundColor: c.surf3,
+          valueColor: AlwaysStoppedAnimation<Color>(concluido
+              ? c.ok
+              : (item.state == JobState.paused ? c.apagado : c.ciano)),
+        ),
+      );
+    }
     Widget botao(String icone, String dica, VoidCallback aoTocar) => Tooltip(
           message: dica,
           child: IzSobre(
@@ -536,13 +607,14 @@ class _FileManagerPageState extends State<FileManagerPage>
           const SizedBox(width: 7),
           Expanded(
             child: Tooltip(
+              // O caminho inteiro continua na dica, para quem precisar.
               message: item.jobName,
               waitDuration: const Duration(milliseconds: 500),
               child: Text.rich(
                 TextSpan(children: [
-                  TextSpan(text: item.jobName, style: izTexto(12.4, c.texto)),
-                  if (item.to.isNotEmpty)
-                    TextSpan(text: '  → ${item.to}', style: izTexto(11, c.apagado)),
+                  TextSpan(text: nome, style: izTexto(12.4, c.texto)),
+                  if (destino.isNotEmpty)
+                    TextSpan(text: '  → $destino', style: izTexto(11, c.apagado)),
                 ]),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
@@ -550,23 +622,10 @@ class _FileManagerPageState extends State<FileManagerPage>
             ),
           ),
           const SizedBox(width: 12),
-          SizedBox(
-            width: 170,
-            child: emCurso
-                ? ClipRRect(
-                    borderRadius: BorderRadius.circular(3),
-                    child: LinearProgressIndicator(
-                      value: item.percent,
-                      minHeight: 6,
-                      backgroundColor: c.surf3,
-                      valueColor: AlwaysStoppedAnimation<Color>(c.ciano),
-                    ),
-                  )
-                : null,
-          ),
+          SizedBox(width: 150, child: barra),
           const SizedBox(width: 12),
           SizedBox(
-            width: 150,
+            width: 196,
             child: Text(estado,
                 textAlign: TextAlign.right,
                 maxLines: 1,
@@ -936,7 +995,7 @@ class _FileManagerViewState extends State<FileManagerView> {
       final quantos = controller.directory.value.entries.length;
       final texto = n > 0
           ? '$n ${n == 1 ? 'selecionado' : 'selecionados'}'
-              '${total > 0 ? ' · ${readableFileSize(total.toDouble())}' : ''}'
+              '${total > 0 ? ' · ${izTamanho(total)}' : ''}'
           : '$quantos ${quantos == 1 ? 'item' : 'itens'}';
       final pode = SelectedItems.valid(itens);
       void passa() {
@@ -1646,11 +1705,17 @@ class _FileManagerViewState extends State<FileManagerView> {
             : entries;
         // Keep rows lazy so large directories only build visible list items.
         final rows = filteredEntries.map((entry) {
-          final sizeStr =
-              entry.isFile ? readableFileSize(entry.size.toDouble()) : "";
+          // IZIDESK Operador: tamanho e data como no Brasil (amostra acabamento-v1, item 5).
+          final sizeStr = !entry.isFile
+              ? ""
+              : (operador
+                  ? izTamanho(entry.size)
+                  : readableFileSize(entry.size.toDouble()));
           final lastModifiedStr = entry.isDrive
               ? " "
-              : "${entry.lastModified().toString().replaceAll(".000", "")}   ";
+              : (operador
+                  ? izDataHora(entry.lastModified())
+                  : "${entry.lastModified().toString().replaceAll(".000", "")}   ");
           var secondaryPosition = RelativeRect.fromLTRB(0, 0, 0, 0);
           onTap() {
             _keyboardNode.requestFocus();
@@ -1735,10 +1800,18 @@ class _FileManagerViewState extends State<FileManagerView> {
                       child: InkWell(
                         child: Row(
                           children: [
-                            GestureDetector(
-                              child: Obx(
-                                () => Container(
-                                    width: _nameColWidth.value,
+                            // IZIDESK Operador: as colunas da amostra aprovada (acabamento-v1,
+                            // item 5): o Nome fica com o espaço que sobra; Modificado e Tamanho
+                            // têm largura fixa. Com flex 0 o Flexible não muda nada no motor.
+                            Flexible(
+                             flex: operador ? 1 : 0,
+                             fit: FlexFit.tight,
+                             child: GestureDetector(
+                              child: Obx(() {
+                                // O Obx lê o observável em todo caminho (ver o menu Exibição).
+                                final largura = _nameColWidth.value;
+                                return Container(
+                                    width: operador ? null : largura,
                                     child: Tooltip(
                                       waitDuration: Duration(milliseconds: 500),
                                       message: entry.name,
@@ -1786,19 +1859,21 @@ class _FileManagerViewState extends State<FileManagerView> {
                                                 overflow:
                                                     TextOverflow.ellipsis))
                                       ]),
-                                    )),
-                              ),
+                                    ));
+                              }),
                               onTap: onTap,
                               onSecondaryTap: onSecondaryTap,
                               onSecondaryTapDown: onSecondaryTapDown,
+                             ),
                             ),
                             SizedBox(
                               width: 2.0,
                             ),
                             GestureDetector(
-                              child: Obx(
-                                () => SizedBox(
-                                  width: _modifiedColWidth.value,
+                              child: Obx(() {
+                                final largura = _modifiedColWidth.value;
+                                return SizedBox(
+                                  width: operador ? _izLarguraDaData : largura,
                                   child: Tooltip(
                                       waitDuration: Duration(milliseconds: 500),
                                       message: lastModifiedStr,
@@ -1815,8 +1890,8 @@ class _FileManagerViewState extends State<FileManagerView> {
                                               : MyTheme.darkGray,
                                         ),
                                       )),
-                                ),
-                              ),
+                                );
+                              }),
                               onTap: onTap,
                               onSecondaryTap: onSecondaryTap,
                               onSecondaryTapDown: onSecondaryTapDown,
@@ -1825,8 +1900,11 @@ class _FileManagerViewState extends State<FileManagerView> {
                             SizedBox(
                               width: 2.0,
                             ),
-                            Expanded(
-                              // width: 100,
+                            Flexible(
+                              flex: operador ? 0 : 1,
+                              fit: FlexFit.tight,
+                              child: SizedBox(
+                              width: operador ? _izLarguraDoTamanho : null,
                               child: GestureDetector(
                                 child: Tooltip(
                                   waitDuration: Duration(milliseconds: 500),
@@ -1849,6 +1927,7 @@ class _FileManagerViewState extends State<FileManagerView> {
                                 onTap: onTap,
                                 onSecondaryTap: onSecondaryTap,
                                 onSecondaryTapDown: onSecondaryTapDown,
+                              ),
                               ),
                             ),
                           ],
@@ -2073,6 +2152,28 @@ class _FileManagerViewState extends State<FileManagerView> {
     final padding = EdgeInsets.all(1.0);
     // IZIDESK Operador: o cabeçalho da lista em letras pequenas, sobre o fundo claro.
     final c = IzCores.of(context);
+    if (izideskOperador) {
+      // As colunas da amostra aprovada (acabamento-v1, item 5), sem arrastar: o Nome fica com
+      // o espaço que sobra; Modificado e Tamanho têm largura fixa, a mesma das linhas.
+      return Container(
+        key: _globalHeaderKey,
+        height: kDesktopFileTransferHeaderHeight,
+        decoration: BoxDecoration(
+          color: c.surf2,
+          border: Border(bottom: BorderSide(color: c.linha, width: 1)),
+        ),
+        child: Row(
+          children: [
+            Expanded(child: headerItemFunc(null, SortBy.name, translate("Name"))),
+            const SizedBox(width: 2),
+            headerItemFunc(_izLarguraDaData, SortBy.modified, translate("Modified")),
+            const SizedBox(width: 2),
+            headerItemFunc(_izLarguraDoTamanho, SortBy.size, translate("Size"),
+                direita: true),
+          ],
+        ),
+      );
+    }
     return Container(
       key: _globalHeaderKey,
       height: kDesktopFileTransferHeaderHeight,
@@ -2111,7 +2212,8 @@ class _FileManagerViewState extends State<FileManagerView> {
     );
   }
 
-  Widget headerItemFunc(double? width, SortBy sortBy, String name) {
+  Widget headerItemFunc(double? width, SortBy sortBy, String name,
+      {bool direita = false}) {
     final operador = izideskOperador;
     final c = IzCores.of(context);
     final headerTextStyle = operador
@@ -2139,6 +2241,8 @@ class _FileManagerViewState extends State<FileManagerView> {
                         name,
                         style: headerTextStyle,
                         overflow: TextOverflow.ellipsis,
+                        // O Tamanho do Operador alinha à direita, como os números da coluna.
+                        textAlign: direita ? TextAlign.right : TextAlign.start,
                       ).marginOnly(left: 4),
                     ),
                     ascending.value != null
@@ -2146,8 +2250,11 @@ class _FileManagerViewState extends State<FileManagerView> {
                             ascending.value!
                                 ? Icons.keyboard_arrow_up_rounded
                                 : Icons.keyboard_arrow_down_rounded,
+                            size: operador ? 16 : null,
+                            color: operador ? c.apagado : null,
                           )
-                        : SizedBox()
+                        : SizedBox(),
+                    if (direita) const SizedBox(width: 12),
                   ],
                 ),
               ),

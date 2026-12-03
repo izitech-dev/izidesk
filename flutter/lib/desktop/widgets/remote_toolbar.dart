@@ -2182,7 +2182,11 @@ class _DisplayMenuState extends State<_DisplayMenu> {
       }
 
       return Obx(() {
-        final vale = visible && widget.ffi.canvasModel.imageOverflow.value;
+        // O Obx precisa ler o observável em todo caminho: com a Escala adaptada (`visible`
+        // falso) o `&&` pulava a leitura, o GetX acusava uso errado e a release desenhava o
+        // bloco cinza do erro no menu inteiro (Teste 6, amostra acabamento-v1, item 2).
+        final transborda = widget.ffi.canvasModel.imageOverflow.value;
+        final vale = visible && transborda;
         return Column(children: [
             if (operador) const _IzTituloDoMenu('Rolagem'),
             RdoMenuButton<String>(

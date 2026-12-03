@@ -218,6 +218,10 @@ class _IzideskCartaoDeSuporteState extends State<IzideskCartaoDeSuporte>
   @override
   void initState() {
     super.initState();
+    // O cartão é a janela do atendimento: a marca que a janela antiga do motor ligava
+    // (ConnectionManagerState). Sem ela, cada mensagem do técnico abria também a conversa
+    // antiga do motor por cima do cartão (Teste 6, amostra acabamento-v1, item 3).
+    gFFI.chatModel.isConnManager = true;
     _relogio = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) setState(() {});
     });
@@ -803,7 +807,8 @@ class _IzideskCartaoDeSuporteState extends State<IzideskCartaoDeSuporte>
                 : ListView(
                     controller: _rolagem,
                     shrinkWrap: true,
-                    padding: const EdgeInsets.all(10),
+                    // A margem à direita é o lugar da barra de rolagem (acabamento-v1, item 1).
+                    padding: const EdgeInsets.fromLTRB(10, 10, 18, 10),
                     children: [
                       for (final m in mensagens) ...[
                         _bolha(

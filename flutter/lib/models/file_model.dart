@@ -700,6 +700,10 @@ class FileController {
     final transferJobIds = <int>[];
     for (var from in items.items) {
       final jobID = jobController.addTransferJob(from, isRemoteToLocal);
+      // IZIDESK Operador: a pasta de destino, para a fila mostrar "nome → pasta"
+      // (amostra acabamento-v1, item 5).
+      final novo = jobController.jobTable.last;
+      if (novo.id == jobID) novo.izPastaDeDestino = toPath;
       // Keep this check before PathUtil.join: Rust does not receive the selected
       // root separately, and Web transfers bypass Rust validation.
       if (isRemoteToLocal &&
@@ -1997,6 +2001,8 @@ class JobProgress {
   var isRemoteToLocal = false;
   var jobName = "";
   var fileName = "";
+  // IZIDESK Operador: a pasta para onde o arquivo vai (só para mostrar na fila).
+  var izPastaDeDestino = "";
   var remote = "";
   var to = "";
   var showHidden = false;

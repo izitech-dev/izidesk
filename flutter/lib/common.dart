@@ -358,31 +358,42 @@ class MyTheme {
       ? EdgeInsets.only(left: dialogPadding)
       : EdgeInsets.only(left: dialogPadding / 3);
 
-  static ScrollbarThemeData scrollbarTheme = ScrollbarThemeData(
-    thickness: MaterialStateProperty.all(6),
-    thumbColor: MaterialStateProperty.resolveWith<Color?>((states) {
-      if (states.contains(MaterialState.dragged)) {
-        return Colors.grey[900];
-      } else if (states.contains(MaterialState.hovered)) {
-        return Colors.grey[700];
-      } else {
-        return Colors.grey[500];
-      }
-    }),
-    crossAxisMargin: 4,
-  );
+  // IZIDESK: a barra de rolagem das duas edições (amostra acabamento-v1, item 1). Escondida com a
+  // lista parada; ao rolar, fina (4 px) e translúcida, e some sozinha; com o mouse em cima, 8 px
+  // e um trilho claro atrás; arrastando, ciano. O motor usava uma barra cinza fixa de 6 px.
+  static ScrollbarThemeData _izBarraDeRolagem({required bool escuro}) {
+    final base = escuro ? const Color(0xFFEAF1FA) : const Color(0xFF0B1B33);
+    bool pega(Set<MaterialState> s) =>
+        s.contains(MaterialState.hovered) || s.contains(MaterialState.dragged);
+    return ScrollbarThemeData(
+      thumbVisibility: const MaterialStatePropertyAll(false),
+      thickness: MaterialStateProperty.resolveWith((s) => pega(s) ? 8.0 : 4.0),
+      thumbColor: MaterialStateProperty.resolveWith((s) {
+        if (s.contains(MaterialState.dragged)) {
+          // O ciano de cada edição: o do Operador (claro ou escuro) e o do Cliente.
+          if (!izideskOperador) return const Color(0xFF2AA8D8);
+          return escuro ? const Color(0xFF22D3EE) : const Color(0xFF0E7490);
+        }
+        if (s.contains(MaterialState.hovered)) {
+          return base.withOpacity(escuro ? 0.46 : 0.42);
+        }
+        return base.withOpacity(escuro ? 0.26 : 0.24);
+      }),
+      trackVisibility: MaterialStateProperty.resolveWith(pega),
+      trackColor: MaterialStateProperty.resolveWith(
+          (s) => pega(s) ? base.withOpacity(escuro ? 0.07 : 0.06) : Colors.transparent),
+      trackBorderColor: const MaterialStatePropertyAll(Colors.transparent),
+      radius: const Radius.circular(8),
+      crossAxisMargin: 3,
+      mainAxisMargin: 3,
+      minThumbLength: 36,
+      interactive: true,
+    );
+  }
 
-  static ScrollbarThemeData scrollbarThemeDark = scrollbarTheme.copyWith(
-    thumbColor: MaterialStateProperty.resolveWith<Color?>((states) {
-      if (states.contains(MaterialState.dragged)) {
-        return Colors.grey[100];
-      } else if (states.contains(MaterialState.hovered)) {
-        return Colors.grey[300];
-      } else {
-        return Colors.grey[500];
-      }
-    }),
-  );
+  static ScrollbarThemeData scrollbarTheme = _izBarraDeRolagem(escuro: false);
+
+  static ScrollbarThemeData scrollbarThemeDark = _izBarraDeRolagem(escuro: true);
 
   static ThemeData lightTheme = ThemeData(
     // https://stackoverflow.com/questions/77537315/after-upgrading-to-flutter-3-16-the-app-bar-background-color-button-size-and
