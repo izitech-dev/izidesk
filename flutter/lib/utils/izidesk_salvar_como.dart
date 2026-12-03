@@ -55,10 +55,12 @@ String? _izAbreSalvarComo(int dono, String nomeSugerido, String? pasta) {
     final sugerido = nomeSugerido.length >= tamanho
         ? nomeSugerido.substring(0, tamanho - 1)
         : nomeSugerido;
+    // O campo do nome vem preenchido com o sugerido (UTF-16, terminado em 0).
+    final letras = arquivo.cast<Uint16>();
     for (var i = 0; i < sugerido.length; i++) {
-      arquivo[i] = sugerido.codeUnitAt(i);
+      letras[i] = sugerido.codeUnitAt(i);
     }
-    arquivo[sugerido.length] = 0;
+    letras[sugerido.length] = 0;
     ofn.ref
       ..lStructSize = sizeOf<OPENFILENAME>()
       ..hwndOwner = dono
