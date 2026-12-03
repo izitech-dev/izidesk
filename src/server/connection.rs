@@ -5105,7 +5105,7 @@ impl Connection {
                 crate::izidesk_diario::estacao(&format!(
                     "conexão #{conexao}: permissão de administrador: {}",
                     if err.is_empty() {
-                        "a janela do Windows apareceu; esperando o Sim".to_owned()
+                        "o pedido foi entregue ao Windows; esperando o Sim".to_owned()
                     } else {
                         format!("não foi pedida ({err})")
                     }
@@ -5118,6 +5118,7 @@ impl Connection {
         } else {
             err = "No need to elevate".to_string();
             if !crate::platform::is_installed() && !portable_client::running() {
+                self.portable.izidesk_pediu = true;
                 // IZIDESK (amostra teste7-v1): com a conta do administrador, o Windows confere a
                 // conta antes (num domínio pode levar segundos): fora do laço da conexão, para a
                 // imagem não parar. A resposta chega do mesmo jeito.
@@ -6145,7 +6146,8 @@ impl Connection {
             if Some(running) != p.last_running {
                 // IZIDESK (amostra teste7-v1): o Sim da permissão de administrador, no diário.
                 #[cfg(windows)]
-                if running && p.last_running == Some(false) && config::is_incoming_only() {
+                if running && p.izidesk_pediu && config::is_incoming_only() {
+                    p.izidesk_pediu = false;
                     crate::izidesk_diario::estacao(&format!(
                         "conexão #{}: permissão de administrador liberada",
                         self.inner.id()
@@ -7219,6 +7221,9 @@ pub struct PortableState {
     pub last_foreground_window_elevated: bool,
     pub last_running: Option<bool>,
     pub is_installed: bool,
+    /// IZIDESK: esta conexão pediu a permissão de administrador (o "liberada" vai para o diário
+    /// só por ela).
+    pub izidesk_pediu: bool,
 }
 
 #[cfg(windows)]
@@ -7229,6 +7234,7 @@ impl Default for PortableState {
             last_uac: Default::default(),
             last_foreground_window_elevated: Default::default(),
             last_running: Default::default(),
+            izidesk_pediu: false,
         }
     }
 }
