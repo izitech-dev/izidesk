@@ -2555,18 +2555,13 @@ fn get_before_uninstall(kill_self: bool) -> ResultType<String> {
     let filter = if kill_self {
         "".to_string()
     } else {
-        // IZIDESK: na instalação pedida pelo suporte com a conta do administrador, este é o
-        // auxiliar; o portátil que segura o atendimento também fica (os /FI valem juntos).
-        let portatil = IZIDESK_PID_DO_PORTATIL.load(Ordering::SeqCst);
-        if portatil != 0 {
-            format!(
-                " /FI \"PID ne {}\" /FI \"PID ne {}\"",
-                get_current_pid(),
-                portatil
-            )
-        } else {
-            format!(" /FI \"PID ne {}\"", get_current_pid())
+        // IZIDESK: o portátil que segura o atendimento e a janela do atendimento também ficam
+        // (os /FI valem juntos).
+        let mut filtro = format!(" /FI \"PID ne {}\"", get_current_pid());
+        for pid in izidesk_processos_poupados() {
+            filtro.push_str(&format!(" /FI \"PID ne {}\"", pid));
         }
+        filtro
     };
     Ok(format!(
         "
@@ -3992,17 +3987,37 @@ lazy_static::lazy_static! {
     static ref IZIDESK_CONFIG_DA_INSTALACAO: Mutex<Option<String>> = Mutex::new(None);
 }
 
-/// IZIDESK: o processo do IZIDESK portátil que pediu a instalação com a conta do administrador
-/// (0 = nenhum). O lote da instalação não o fecha: é ele que segura o atendimento.
-static IZIDESK_PID_DO_PORTATIL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+lazy_static::lazy_static! {
+    /// IZIDESK: os processos do IZIDESK portátil que pediu a instalação com a conta do
+    /// administrador (ele e a janela do atendimento, `--cm`). O lote da instalação não os fecha:
+    /// são eles que seguram o atendimento.
+    static ref IZIDESK_PROCESSOS_DO_PORTATIL: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+}
+
+/// IZIDESK: os processos que o lote da instalação não fecha, além deste: os do portátil que pediu
+/// a instalação com a conta do administrador e, rodando no próprio portátil, a janela do
+/// atendimento (`--cm`), que ele fecha sozinho ao sair. Fechá-la derrubava o atendimento logo
+/// depois do Sim.
+fn izidesk_processos_poupados() -> Vec<u32> {
+    let mut pids = IZIDESK_PROCESSOS_DO_PORTATIL
+        .lock()
+        .map(|p| p.clone())
+        .unwrap_or_default();
+    pids.extend(crate::izidesk::processos_filhos());
+    let eu = std::process::id();
+    pids.retain(|p| *p != 0 && *p != eu);
+    pids.sort_unstable();
+    pids.dedup();
+    pids
+}
 
 /// IZIDESK: a instalação pedida pelo suporte, rodando com a conta do administrador: importa a
-/// configuração do usuário do portátil ([config]), não fecha o portátil ([pid_do_portatil]) e
-/// não abre janela nem bandeja como o administrador (quem abre a versão instalada é o portátil,
-/// na conta da pessoa).
+/// configuração do usuário do portátil ([config]), não fecha o portátil nem a janela do
+/// atendimento ([processos_do_portatil]) e não abre janela nem bandeja como o administrador (quem
+/// abre a versão instalada é o portátil, na conta da pessoa).
 pub fn izidesk_prepara_instalacao_pelo_suporte(
     config: &str,
-    pid_do_portatil: Option<u32>,
+    processos_do_portatil: Vec<u32>,
 ) -> ResultType<()> {
     validate_install_value(config)?;
     // Só confere a forma: a conta do administrador (token filtrado) pode não enxergar a pasta da
@@ -4013,8 +4028,8 @@ pub fn izidesk_prepara_instalacao_pelo_suporte(
     if let Ok(mut c) = IZIDESK_CONFIG_DA_INSTALACAO.lock() {
         *c = Some(config.to_owned());
     }
-    if let Some(pid) = pid_do_portatil.filter(|p| *p != 0 && *p != std::process::id()) {
-        IZIDESK_PID_DO_PORTATIL.store(pid, Ordering::SeqCst);
+    if let Ok(mut p) = IZIDESK_PROCESSOS_DO_PORTATIL.lock() {
+        *p = processos_do_portatil;
     }
     Ok(())
 }

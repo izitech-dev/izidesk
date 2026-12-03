@@ -132,6 +132,9 @@ pub fn install_me(_options: String, _path: String, _silent: bool, _debug: bool) 
         // traria para a frente e sairia. O Operador não depende do "feito": a queda durante a
         // instalação já é a volta pela versão instalada.
         std::thread::sleep(std::time::Duration::from_millis(1500));
+        // A janela do atendimento (poupada pelo lote, para o atendimento não cair no Sim) sai
+        // junto com este portátil.
+        crate::izidesk::fecha_processos_filhos();
         std::process::exit(0);
     });
 }

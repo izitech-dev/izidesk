@@ -340,7 +340,7 @@ pub fn core_main() -> Option<CoreMainAction> {
                 }
                 let codigo = crate::izidesk::instala_como_administrador(
                     args.get(1).map(String::as_str).unwrap_or(""),
-                    args.get(2).and_then(|p| p.trim().parse::<u32>().ok()),
+                    args.get(2).map(String::as_str).unwrap_or(""),
                 );
                 std::process::exit(codigo);
             } else if args[0] == "--uninstall-cert" {

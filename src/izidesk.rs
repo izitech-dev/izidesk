@@ -258,6 +258,27 @@ pub fn instalar_pelo_suporte(conexao: i32, usuario: String, senha: String) {
     std::thread::spawn(move || instala_com_a_conta(usuario, senha));
 }
 
+/// Os processos que este IZIDESK abriu: no Windows, a janela do atendimento (`--cm`).
+#[cfg(windows)]
+pub fn processos_filhos() -> Vec<u32> {
+    crate::server::CHILD_PROCESS
+        .lock()
+        .map(|filhos| filhos.iter().map(|c| c.id()).collect())
+        .unwrap_or_default()
+}
+
+/// Antes de o portátil sair depois de instalar: fecha a janela do atendimento que ele abriu (o
+/// lote da instalação a poupou para o atendimento não cair no Sim). Aberta, a versão instalada
+/// falaria com ela no lugar de abrir a sua.
+#[cfg(windows)]
+pub fn fecha_processos_filhos() {
+    if let Ok(mut filhos) = crate::server::CHILD_PROCESS.lock() {
+        for filho in filhos.iter_mut() {
+            filho.kill().ok();
+        }
+    }
+}
+
 /// Desliga a reserva de `CONFERINDO_A_CONTA` em qualquer saída de `instala_com_a_conta`.
 #[cfg(windows)]
 struct FimDaConferencia;
@@ -315,12 +336,18 @@ fn instala_com_a_conta(usuario: String, senha: String) {
             std::thread::sleep(std::time::Duration::from_millis(500));
         }
     });
-    // O número deste processo vai junto: o lote da instalação fecha os IZIDESK abertos, menos o
-    // auxiliar e este portátil, que segura o atendimento.
+    // Os números deste processo e da janela do atendimento vão junto: o lote da instalação fecha
+    // os IZIDESK abertos, menos o auxiliar e estes dois, que seguram o atendimento.
+    let mut poupados = vec![std::process::id()];
+    poupados.extend(processos_filhos());
     let arg = format!(
         "--izidesk-instala-pelo-suporte \"{}\" {}",
         config.to_string_lossy(),
-        std::process::id()
+        poupados
+            .iter()
+            .map(|p| p.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
     );
     // A senha é entregue e zerada na hora: não fica na memória durante a espera.
     match w::izidesk_roda_com_a_conta(&conta, senha, &exe.to_string_lossy(), &arg, true) {
@@ -333,6 +360,7 @@ fn instala_com_a_conta(usuario: String, senha: String) {
             // (o comando espera 2 s): com este portátil ainda aberto, ela só traria a janela dele
             // para a frente e sairia.
             std::thread::sleep(std::time::Duration::from_millis(1500));
+            fecha_processos_filhos();
             w::izidesk_abre_a_instalada();
             std::process::exit(0);
         }
@@ -361,12 +389,16 @@ fn instala_com_a_conta(usuario: String, senha: String) {
 /// portátil, sem fechar o portátil (é ele que segura o atendimento). Sai com 0 (instalou), 2 (a
 /// janela do Windows foi recusada) ou 1 (não deu).
 #[cfg(windows)]
-pub fn instala_como_administrador(config: &str, pid_do_portatil: Option<u32>) -> i32 {
+pub fn instala_como_administrador(config: &str, processos_do_portatil: &str) -> i32 {
     if !hbb_common::config::is_incoming_only() {
         return 1;
     }
+    let processos = processos_do_portatil
+        .split(',')
+        .filter_map(|p| p.trim().parse::<u32>().ok())
+        .collect::<Vec<_>>();
     if let Err(e) =
-        crate::platform::windows::izidesk_prepara_instalacao_pelo_suporte(config, pid_do_portatil)
+        crate::platform::windows::izidesk_prepara_instalacao_pelo_suporte(config, processos)
     {
         log::error!("IZIDESK: instalação pelo suporte: {e}");
         return 1;

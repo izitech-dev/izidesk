@@ -43,6 +43,9 @@ final Map<String, Timer> _izPrazos = {};
 /// "esperando o Sim" que a Estação ainda mandar não reabre o cartão (só "instalando" e "feito").
 final Map<String, DateTime> _izCancelouEm = {};
 
+/// Quando a Estação avisou "feito" em cada Estação: o portátil sai em instantes.
+final Map<String, DateTime> _izFeitoEm = {};
+
 /// O último usuário escrito em cada Estação, para "Tentar de novo" (a senha nunca é lembrada).
 final Map<String, String> _izUsuarioEscrito = {};
 
@@ -64,6 +67,7 @@ void _izMuda(String motor, IzInstalacao? instalacao) {
 
 void _izTira(String motor) {
   _izPrazos.remove(motor)?.cancel();
+  _izFeitoEm.remove(motor);
   izideskEsqueceInstalacao(motor);
 }
 
@@ -539,7 +543,9 @@ void izideskAoReceberInstalacao(
       });
       return;
     case 'instalando':
-      if (atual?.etapa == 'instalando' || atual?.etapa == 'voltando') return;
+      // Voltando, um relato só chega por uma conexão nova: a aba voltou ao portátil, que ainda
+      // instala. Segue acompanhando a instalação.
+      if (atual?.etapa == 'instalando') return;
       _izCancelouEm.remove(motor);
       dialogManager.dismissByTag(_izTagDoErroDoInstalar(sessionId));
       izideskDiario('$nome: instalação: autorizada, instalando');
@@ -555,11 +561,12 @@ void izideskAoReceberInstalacao(
       });
       return;
     case 'feito':
+      _izFeitoEm[motor] = DateTime.now();
       izideskMarcaVoltandoDaInstalacao(motor, sessionId, feito: true);
       return;
     case 'cancelada':
     case 'erro':
-      if (atual?.etapa == 'voltando') return;
+      // (Voltando, também vale: o relato veio do portátil, numa conexão nova.)
       _izTira(motor);
       izideskDiario('$nome: instalação: $estado${erro.isEmpty ? '' : ' ($erro)'}');
       if (ffi != null) _izAvisoDeErro(ffi, estado == 'cancelada' ? 'cancelada' : erro);
@@ -568,11 +575,11 @@ void izideskAoReceberInstalacao(
 }
 
 /// A instalação terminou ([feito], a Estação avisou) ou a conexão caiu com ela andando: a aba
-/// espera a Estação voltar pela versão instalada. Uma queda antes do Sim não é a instalação.
+/// espera a Estação voltar pela versão instalada. Uma queda ainda no pedido não é a instalação.
 void izideskMarcaVoltandoDaInstalacao(String motor, SessionID sessionId, {bool feito = false}) {
   final atual = izideskInstalacoes.value[motor];
   if (atual == null || atual.etapa == 'voltando') return;
-  if (atual.etapa != 'instalando' && !feito) return;
+  if (atual.etapa != 'instalando' && atual.etapa != 'sim' && !feito) return;
   izideskDiario('${izideskNomeDaEstacao(motor)}: instalação: feita; esperando a Estação voltar '
       'pela versão instalada');
   final i = atual.em('voltando');
@@ -583,11 +590,12 @@ void izideskMarcaVoltandoDaInstalacao(String motor, SessionID sessionId, {bool f
   });
 }
 
-/// A instalação já passou do Sim (instalando, ou voltando pela versão instalada): uma queda da
-/// conexão agora é o portátil saindo no fim da instalação.
+/// A instalação chegou à janela do Windows (esperando o Sim, instalando, ou voltando pela versão
+/// instalada): uma queda da conexão agora é a instalação andando (o lote da instalação, a
+/// versão instalada subindo, o portátil saindo). Antes disso ('pedindo'), é uma queda comum.
 bool izideskInstalacaoAndando(String motor) {
   final etapa = izideskInstalacoes.value[motor]?.etapa;
-  return etapa == 'instalando' || etapa == 'voltando';
+  return etapa == 'sim' || etapa == 'instalando' || etapa == 'voltando';
 }
 
 /// A aba está esperando a Estação voltar pela versão instalada, ainda dentro do prazo.
@@ -605,14 +613,21 @@ void izideskVoltouDaInstalacao(String motor) {
   if (i == null || i.etapa != 'voltando') return;
   final nome = izideskNomeDaEstacao(motor);
   final segundos = DateTime.now().difference(i.desde).inSeconds;
-  _izTira(motor);
   // Só é "instalado" se quem voltou é a versão instalada (a informação dela chega antes da
-  // imagem). Voltou o portátil: a Estação conta de novo o andamento, se houver.
+  // imagem). Voltou o portátil: a Estação conta de novo o andamento (o relato pode chegar antes
+  // ou logo depois da imagem); se ele já avisou que terminou, vai sair em instantes.
   final FFI? ffi = Get.isRegistered<FFI>(tag: motor) ? Get.find<FFI>(tag: motor) : null;
   if (ffi == null || !ffi.ffiModel.pi.isInstalled) {
+    final feito = _izFeitoEm[motor];
+    if (feito != null && DateTime.now().difference(feito) < const Duration(seconds: 15)) {
+      izideskDiario('$nome: instalação: a Estação voltou pelo portátil, que está saindo');
+      return;
+    }
+    _izTira(motor);
     izideskDiario('$nome: instalação: a Estação voltou, mas ainda pelo IZIDESK portátil');
     return;
   }
+  _izTira(motor);
   izideskDiario('$nome: instalação: a Estação voltou pela versão instalada em $segundos s');
   izideskAvisaNaSessao(IzAvisoDaSessao(
     motor: motor,

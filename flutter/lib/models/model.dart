@@ -1142,9 +1142,18 @@ class FfiModel with ChangeNotifier {
           izideskTemVolta(peerId) &&
           text != 'Closed manually by the peer';
       // A instalação pela barra (amostra teste7-v1): o portátil fecha ao terminar e a conexão
-      // cai; a volta é pela versão instalada. Só depois do Sim: antes dele, uma queda é como
-      // qualquer outra.
-      final instalando = izideskOperador && izideskInstalacaoAndando(peerId);
+      // cai; a volta é pela versão instalada. Só com a janela do Windows já na tela (antes dela,
+      // uma queda é como qualquer outra) e não quando a pessoa encerrou o atendimento.
+      final instalando = izideskOperador &&
+          izideskInstalacaoAndando(peerId) &&
+          text != 'Closed manually by the peer';
+      if (izideskOperador &&
+          title == 'Connection Error' &&
+          !instalando &&
+          izideskInstalando(peerId)) {
+        // A conexão caiu ainda no pedido, ou a pessoa encerrou: o cartão da instalação sai.
+        izideskEsqueceInstalacao(peerId);
+      }
       if (izideskOperador &&
           title == 'Connection Error' &&
           (hasRetry || _izideskQuedaDesde != null || postoAbrindo || instalando)) {

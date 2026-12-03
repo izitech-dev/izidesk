@@ -927,6 +927,12 @@ async fn handle(data: Data, stream: &mut Connection) {
                     // in case below exit failed
                     crate::platform::quit_gui();
                 }
+                // IZIDESK: o portátil fechado pela versão que ele acabou de instalar leva junto a
+                // janela do atendimento (o lote da instalação a poupou).
+                #[cfg(windows)]
+                if crate::izidesk::instalacao_na_janela_do_windows() {
+                    crate::izidesk::fecha_processos_filhos();
+                }
                 std::process::exit(-1); // to make sure --server luauchagent process can restart because SuccessfulExit used
             }
         }
