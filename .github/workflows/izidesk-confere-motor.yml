@@ -1,0 +1,119 @@
+name: Conferir o motor do IZIDESK (Rust)
+
+# Conferência do motor antes da compilação longa: roda o "cargo check" com o mesmo Rust, o mesmo
+# LLVM, as mesmas dependências e as mesmas opções da compilação de verdade (flutter, hwcodec,
+# vram). O compilador confere o código inteiro, mas não gera o IZIDESK.exe. Este workflow tem
+# contador próprio: não gasta o número de versão da compilação (2.0.0.N). Disparo manual.
+
+on:
+  workflow_dispatch:
+    inputs:
+      edicao:
+        description: "Qual edição conferir"
+        type: choice
+        options:
+          - cliente
+          - operador
+        default: cliente
+
+env:
+  RUST_VERSION: "1.75"
+  LLVM_VERSION: "15.0.6"
+  VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+  VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"
+  IZIDESK_EDITION: "${{ inputs.edicao || 'cliente' }}"
+  IZIDESK_VERSION: "2.0"
+
+jobs:
+  generate-bridge:
+    uses: ./.github/workflows/bridge.yml
+
+  conferir:
+    name: Conferir o motor (cargo check)
+    needs: [generate-bridge]
+    runs-on: windows-2022
+    env:
+      VCPKG_TRIPLET: x64-windows-static
+    steps:
+      - name: Export GitHub Actions cache environment variables
+        uses: actions/github-script@d7906e4ad0b1822421a7e6a35d5ca353c962f410 # v6
+        with:
+          script: |
+            core.exportVariable('ACTIONS_CACHE_URL', process.env.ACTIONS_CACHE_URL || '');
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
+
+      - name: Checkout source code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          submodules: recursive
+
+      - name: Aplicar a marca IZIDESK
+        shell: bash
+        run: bash scripts/apply-branding.sh .
+
+      - name: Restore bridge files
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: bridge-artifact
+          path: ./
+
+      - name: Install LLVM and Clang
+        uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0 # v2.0.9
+        with:
+          version: ${{ env.LLVM_VERSION }}
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: x86_64-pc-windows-msvc
+          components: "rustfmt"
+
+      # Cache próprio: o "cargo check" guarda arquivos diferentes dos da compilação e não deve
+      # misturar com o cache dela.
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          prefix-key: windows-2022
+          key: confere-${{ env.IZIDESK_EDITION }}
+
+      - name: Setup vcpkg with Github Actions binary cache
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: false
+
+      - name: Install vcpkg dependencies
+        shell: bash
+        env:
+          VCPKG_DEFAULT_HOST_TRIPLET: ${{ env.VCPKG_TRIPLET }}
+        run: |
+          if ! $VCPKG_ROOT/vcpkg install --triplet ${{ env.VCPKG_TRIPLET }} --x-install-root="$VCPKG_ROOT/installed"; then
+            find "${VCPKG_ROOT}/" -name "*.log" | while read -r _1; do echo "$_1:"; echo "======"; cat "$_1"; echo "======"; done
+            exit 1
+          fi
+
+      # As mesmas opções que o build.py passa na compilação do Windows com --flutter --hwcodec --vram.
+      - name: Conferir o motor
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo check --locked --features hwcodec,vram,flutter --lib --release --message-format=short 2>&1 | tee conferencia-do-motor.log
+
+      - name: Resumo dos erros e avisos
+        if: always()
+        shell: bash
+        run: |
+          echo "Erros:"
+          grep -E "(^|: )error(\[E[0-9]+\])?:" conferencia-do-motor.log || echo "  nenhum"
+          echo
+          echo "Avisos nos arquivos do motor (src/):"
+          grep -E "^src[\\/].*: warning" conferencia-do-motor.log || echo "  nenhum"
+
+      - name: Guardar o registro da conferência
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: conferencia-do-motor-${{ env.IZIDESK_EDITION }}
+          path: ./conferencia-do-motor.log
+          if-no-files-found: warn
