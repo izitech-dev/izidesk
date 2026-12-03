@@ -1626,6 +1626,16 @@ impl<T: InvokeUiSession> Session<T> {
         self.send(Data::CloseVoiceCall);
     }
 
+    /// IZIDESK Operador: pede à Estação a pessoa da sessão `sid` numa aba nova ("Nova aba"). A
+    /// resposta volta como `izidesk_posto`.
+    pub fn izidesk_abre_posto(&self, sid: u32) {
+        let mut misc = Misc::new();
+        misc.set_izidesk_abre_posto(sid);
+        let mut msg = Message::new();
+        msg.set_misc(misc);
+        self.send(Data::Message(msg));
+    }
+
     pub fn send_selected_session_id(&self, sid: String) {
         if let Ok(sid) = sid.parse::<u32>() {
             self.lc.write().unwrap().selected_windows_session_id = Some(sid);
@@ -1762,6 +1772,9 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
     /// IZIDESK Operador: as sessões do Windows da Estação e a sessão em que ela está agora (na
     /// entrada e a cada mudança: alguém entrou ou saiu).
     fn izidesk_sessoes(&self, _sessoes: &WindowsSessions) {}
+    /// IZIDESK Operador: o motor que atende uma sessão da Estação, pedido por "Nova aba" ou por
+    /// uma escolha de sessão que esta aba não pode fazer sozinha (dois atendimentos).
+    fn izidesk_posto(&self, _posto: &IzideskPosto) {}
     fn set_current_display(&self, disp_idx: i32);
     #[cfg(feature = "flutter")]
     fn is_multi_ui_session(&self) -> bool;

@@ -344,9 +344,14 @@ class _IzideskOperadorHomeState extends State<IzideskOperadorHome>
           _grava();
           // A aba da sessão leva o nome da Estação, e toma o lugar desta aba quando abrir.
           izideskNomesDasSessoes[motor] = e.rotulo;
-          izideskAbaQuePediu[motor] = widget.chaveDaAba;
-          if (mounted) {
-            connect(context, motor, password: senha);
+          // A Estação já tem aba e mais de uma pessoa usando o computador: pergunta se volta
+          // para a aba ou atende outra pessoa (amostra atendimentos-v1, item 2). Com uma
+          // pessoa só, vai para a aba aberta, como sempre.
+          if (!izideskPerguntaEstacaoAberta(motor, widget.chaveDaAba)) {
+            izideskAbaQuePediu[motor] = widget.chaveDaAba;
+            if (mounted) {
+              connect(context, motor, password: senha);
+            }
           }
         }
       } else if (r is Map) {
@@ -856,6 +861,37 @@ class _IzideskOperadorHomeState extends State<IzideskOperadorHome>
   }
 }
 
+/// O selo "Em atendimento" do cartão: a Estação já tem aba aberta (amostra atendimentos-v1).
+class _SeloEmAtendimento extends StatelessWidget {
+  const _SeloEmAtendimento({Key? key}) : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 24,
+      padding: const EdgeInsets.symmetric(horizontal: 9),
+      decoration: BoxDecoration(
+        color: const Color(0xEB047857),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 6,
+            height: 6,
+            decoration:
+                const BoxDecoration(color: Color(0xFFA7F3D0), shape: BoxShape.circle),
+          ),
+          const SizedBox(width: 6),
+          Text('Em atendimento',
+              style: izTexto(11.4, Colors.white, w: FontWeight.w700, lh: 14)),
+        ],
+      ),
+    );
+  }
+}
+
 /// O cartão de Estação: miniatura (ou o monitor), estrela, Conectar por cima, nome, ID e o pé.
 class _CartaoDaEstacao extends StatefulWidget {
   final IzCores cores;
@@ -950,6 +986,18 @@ class _CartaoDaEstacaoState extends State<_CartaoDaEstacao> {
                               ],
                             ),
                           ),
+                        ),
+                      ),
+                    // A Estação já tem aba aberta (amostra atendimentos-v1, item 2).
+                    if (e.motor.isNotEmpty)
+                      Positioned(
+                        top: 10,
+                        left: 10,
+                        child: ValueListenableBuilder<Set<String>>(
+                          valueListenable: izideskAbasAbertas,
+                          builder: (context, abas, _) => izideskAbasDaEstacao(e.motor).isEmpty
+                              ? const SizedBox.shrink()
+                              : const _SeloEmAtendimento(),
                         ),
                       ),
                     Positioned(

@@ -1224,6 +1224,11 @@ pub async fn do_check_software_update() -> hbb_common::ResultType<()> {
 
 #[inline]
 pub fn get_app_name() -> String {
+    // IZIDESK: num posto o motor usa outro nome por dentro (pasta, identidade e canal interno
+    // próprios); o programa, o serviço e a instalação continuam com o nome de sempre.
+    if let Some(base) = crate::izidesk_posto::nome_base() {
+        return base;
+    }
     hbb_common::config::APP_NAME.read().unwrap().clone()
 }
 

@@ -34,6 +34,8 @@ pub mod izidesk_plataforma;
 pub mod izidesk_operador;
 /// IZIDESK: o diário, uma linha por etapa do atendimento, nas duas pontas.
 pub mod izidesk_diario;
+/// IZIDESK: dois atendimentos na mesma Estação (um motor por sessão atendida, os "postos").
+pub mod izidesk_posto;
 #[cfg(not(any(
     target_os = "android",
     target_os = "ios",

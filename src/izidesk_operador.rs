@@ -139,12 +139,53 @@ lazy_static::lazy_static! {
     /// ID do motor → (ID de 9 dígitos da Estação, nome da Estação), das conexões desta abertura.
     static ref ESTACOES: std::sync::Mutex<std::collections::HashMap<String, (String, String)>> =
         Default::default();
+    /// IZIDESK, dois atendimentos: os motores dos postos (abertos pela Estação para uma pessoa).
+    /// Não vêm da Plataforma: a senha deles é de uso único.
+    static ref POSTOS: std::sync::Mutex<std::collections::HashSet<String>> = Default::default();
+    /// ID do motor → a pessoa que a aba atende agora (numa Estação com mais de uma pessoa).
+    static ref PESSOAS: std::sync::Mutex<std::collections::HashMap<String, String>> =
+        Default::default();
+}
+
+/// IZIDESK, dois atendimentos: o posto `posto` é da mesma Estação do motor `principal` (o nome
+/// e a ID da Estação vão para a gravação).
+pub fn registra_posto(posto: &str, principal: &str) {
+    if posto.is_empty() {
+        return;
+    }
+    if let Ok(mut postos) = POSTOS.lock() {
+        postos.insert(posto.to_owned());
+    }
+    if let Ok(mut mapa) = ESTACOES.lock() {
+        if let Some(estacao) = mapa.get(principal).cloned() {
+            mapa.insert(posto.to_owned(), estacao);
+        }
+    }
+}
+
+/// A pessoa que a aba do motor atende agora ("" = uma pessoa só na Estação; o nome não leva).
+pub fn registra_pessoa(motor: &str, pessoa: &str) {
+    if let Ok(mut mapa) = PESSOAS.lock() {
+        if pessoa.is_empty() {
+            mapa.remove(motor);
+        } else {
+            mapa.insert(motor.to_owned(), pessoa.to_owned());
+        }
+    }
 }
 
 /// De novo o acesso de uma Estação já aberta nesta execução, pelo ID do motor: a Estação pode ter
 /// trocado a senha (um logoff, uma troca de sessão, um reinício). Mesmo JSON de [conectar];
 /// recusa se a Plataforma devolver outro motor, para não entrar em outro computador.
 pub fn senha_de_novo(id_do_motor: &str) -> String {
+    // Um posto não tem a senha na Plataforma: a dele é de uso único e vale enquanto ele existe.
+    if POSTOS
+        .lock()
+        .map(|postos| postos.contains(id_do_motor))
+        .unwrap_or(false)
+    {
+        return falha("A senha deste posto não vale mais. Abra a pessoa de novo pela lista.");
+    }
     let estacao = ESTACOES
         .lock()
         .ok()
@@ -174,7 +215,18 @@ pub fn rotulo_da_estacao(id_do_motor: &str) -> Option<String> {
         id.clone()
     };
     let nome = if nome.is_empty() { "Estação" } else { nome.as_str() };
-    Some(format!("{nome} ({id})"))
+    // Com mais de uma pessoa na Estação, a pessoa vai junto (amostra atendimentos-v1). O Windows
+    // não aceita estes sinais no nome de um arquivo.
+    let pessoa = PESSOAS
+        .lock()
+        .ok()
+        .and_then(|p| p.get(id_do_motor).cloned())
+        .map(|p| p.replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "-"))
+        .filter(|p| !p.trim().is_empty());
+    match pessoa {
+        Some(pessoa) => Some(format!("{nome} · {pessoa} ({id})")),
+        None => Some(format!("{nome} ({id})")),
+    }
 }
 
 /// Quem está on-line agora, entre as Estações da lista deste computador (IDs separados por vírgula).

@@ -981,8 +981,38 @@ impl InvokeUiSession for FlutterHandler {
             .iter()
             .map(|s| serde_json::json!({ "sid": s.sid, "nome": s.name }))
             .collect();
-        let corpo = serde_json::json!({ "atual": sessoes.current_sid, "lista": lista }).to_string();
+        // IZIDESK: quem atende cada sessão agora (dois atendimentos na mesma Estação).
+        let postos: Vec<serde_json::Value> = sessoes
+            .izidesk_postos
+            .iter()
+            .map(|p| {
+                serde_json::json!({
+                    "sid": p.sid, "id": p.id, "posto": p.posto, "conexoes": p.conexoes
+                })
+            })
+            .collect();
+        let corpo = serde_json::json!({
+            "atual": sessoes.current_sid,
+            "lista": lista,
+            "postos": postos,
+            "varios": sessoes.izidesk_varios,
+        })
+        .to_string();
         self.push_event("izidesk_sessoes", &[("sessoes", &corpo)], &[]);
+    }
+
+    fn izidesk_posto(&self, posto: &IzideskPosto) {
+        let corpo = serde_json::json!({
+            "sid": posto.sid,
+            "id": posto.id,
+            "senha": posto.senha,
+            "erro": posto.erro,
+            "posto": posto.posto,
+            "conexoes": posto.conexoes,
+            "troca": posto.troca,
+        })
+        .to_string();
+        self.push_event("izidesk_posto", &[("posto", &corpo)], &[]);
     }
 
     fn is_multi_ui_session(&self) -> bool {

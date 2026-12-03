@@ -2478,6 +2478,10 @@ impl<T: InvokeUiSession> Remote<T> {
                     Some(misc::Union::IzideskSessions(sessoes)) => {
                         self.handler.izidesk_sessoes(&sessoes);
                     }
+                    // IZIDESK Operador: o motor que atende uma sessão (a aba nova ou a troca).
+                    Some(misc::Union::IzideskPosto(posto)) => {
+                        self.handler.izidesk_posto(&posto);
+                    }
                     _ => {}
                 },
                 Some(message::Union::TestDelay(t)) => {

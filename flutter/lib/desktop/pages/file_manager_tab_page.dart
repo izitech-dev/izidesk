@@ -4,7 +4,12 @@ import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/izidesk_operador_visual.dart'
-    show izideskOperador, izideskNomeDaEstacao, izideskCarregaPreferencias, IzCores;
+    show
+        izideskOperador,
+        izideskNomeDaEstacao,
+        izideskCarregaPreferencias,
+        izideskPessoaGravada,
+        IzCores;
 import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/desktop/pages/izidesk_operador_janela.dart' show IzideskMoldura;
 import 'package:flutter_hbb/consts.dart';
@@ -43,8 +48,11 @@ class _FileManagerTabPageState extends State<FileManagerTabPage> {
       izideskCarregaPreferencias();
     }
     tabController.onSelected = (id) {
+      // Com mais de uma pessoa na Estação, a pessoa vai junto (amostra atendimentos-v1).
+      final pessoa = izideskOperador ? izideskPessoaGravada(id) : '';
       WindowController.fromWindowId(windowId()).setTitle(izideskOperador
           ? 'Transferência de arquivos - ${izideskNomeDaEstacao(id)}'
+              '${pessoa.isEmpty ? '' : ' · $pessoa'}'
           : getWindowNameWithId(id));
     };
     tabController.onRemoved = (_, id) => onRemoveId(id);

@@ -34,7 +34,8 @@ pub fn escreve(quem: &str, texto: &str) {
     let texto = texto.replace(['\r', '\n'], " ");
     log::info!("IZIDESK diário | {quem} | {texto}");
     let agora = Local::now();
-    let mut pasta = Config::log_path();
+    // Um posto (dois atendimentos na mesma Estação) escreve no diário do IZIDESK principal.
+    let mut pasta = crate::izidesk_posto::pasta_de_registros_principal();
     pasta.push("diario");
     if std::fs::create_dir_all(&pasta).is_err() {
         return;
@@ -117,7 +118,10 @@ fn limpa_os_antigos(pasta: &std::path::Path) {
 #[cfg(windows)]
 pub fn estacao(texto: &str) {
     let sid = crate::platform::get_current_process_session_id().unwrap_or(u32::MAX);
-    escreve(&format!("estação s{sid}"), texto);
+    match crate::izidesk_posto::numero() {
+        0 => escreve(&format!("estação s{sid}"), texto),
+        n => escreve(&format!("posto{n} s{sid}"), texto),
+    }
 }
 
 /// O serviço do Cliente instalado.

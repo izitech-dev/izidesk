@@ -426,6 +426,10 @@ class _AbaState extends State<_Aba> {
   String get _rotulo {
     final chave = widget.aba.key;
     if (izideskEhNovaConexao(chave)) return 'Nova Conexão';
+    // O posto abrindo (dois atendimentos): "ESCRITORIO-01 · ana.souza".
+    if (izideskEhAbaProvisoria(chave)) {
+      return izideskPedidosDePosto.value[chave]?.rotulo ?? 'Abrindo…';
+    }
     final nome = izideskNomeDaEstacao(chave);
     if (nome != chave) return '$nome${widget.sufixo}';
     return '${getDesktopTabLabel(chave, '')}${widget.sufixo}';
@@ -474,7 +478,8 @@ class _AbaState extends State<_Aba> {
     // entra com o estado registrado: um Obx sem nada para observar vira o retângulo cinza.)
     final Widget ponto;
     if (pagina is! RemotePage) {
-      ponto = _ponto(c, conectado: false, sessao: false);
+      // A aba provisória do posto abrindo fica com o ponto ciano, como uma sessão conectando.
+      ponto = _ponto(c, conectado: false, sessao: izideskEhAbaProvisoria(chave));
     } else if (Get.isRegistered<ConnectionType>(tag: ConnectionTypeState.tag(chave))) {
       final tipo = ConnectionTypeState.find(chave);
       ponto = Obx(() => _ponto(c, conectado: tipo.isValid(), sessao: true));

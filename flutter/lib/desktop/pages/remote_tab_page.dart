@@ -121,9 +121,17 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
       // o cabeçalho e as abas do Console, na escala escolhida (zero em tela cheia).
       stateGlobal.izideskAlturaDoTopo = izideskAlturaDaMoldura;
       izideskTrazAbaParaFrente = _izideskTrazParaFrente;
+      // Dois atendimentos na mesma Estação (amostra atendimentos-v1): a aba do posto abre aqui.
+      izideskConectaNaJanela = (motor, senha) async {
+        if (!mounted) return;
+        await connect(context, motor, password: senha);
+      };
+      izideskAbreAbaProvisoria = _izideskAbreAbaProvisoria;
+      izideskFechaAbaPorChave = (chave) => tabController.closeBy(chave);
       izideskCarregaPreferencias();
       tabController.onSelected = _izideskAoSelecionar;
       if (peerId == null) _izideskAbreNovaConexao();
+      _izideskAtualizaAbasAbertas();
     }
     tabController.onRemoved = (_, id) => onRemoveId(id);
     rustDeskWinManager.setMethodHandler(_remoteMethodHandler);
@@ -162,6 +170,32 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
     tabController.jumpTo(indice);
   }
 
+  /// As abas de sessão abertas, para a lista e o Conectar saberem quem já tem aba.
+  void _izideskAtualizaAbasAbertas() {
+    izideskAbasAbertas.value = tabController.state.value.tabs
+        .where((t) => t.page is RemotePage)
+        .map((t) => t.key)
+        .toSet();
+  }
+
+  /// A aba provisória de um posto abrindo ("Abrindo o posto de …"): dá lugar à sessão quando a
+  /// Estação responde (a sessão nova fecha a aba que a pediu).
+  void _izideskAbreAbaProvisoria(String chave) {
+    if (tabController.state.value.tabs.any((t) => t.key == chave)) {
+      tabController.jumpToByKey(chave);
+      return;
+    }
+    tabController.add(TabInfo(
+      key: chave,
+      label: izideskPedidosDePosto.value[chave]?.rotulo ?? '',
+      selectedIcon: selectedIcon,
+      unselectedIcon: unselectedIcon,
+      onTabCloseButton: () => tabController.closeBy(chave),
+      page: IzideskAbaDoPosto(key: ValueKey(chave), chave: chave),
+    ));
+    Future.delayed(Duration.zero, () => tabController.jumpToByKey(chave));
+  }
+
   void _izideskAbreNovaConexao() {
     _izideskContador++;
     final chave = '$kIzideskPrefixoNovaConexao$_izideskContador';
@@ -186,9 +220,24 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
       return;
     }
     final nome = izideskNomeDaEstacao(chave);
+    // Dois atendimentos na mesma Estação (atendimentos-v1): diz qual cai e qual continua.
+    final estacao = izideskEstacaoDe(chave);
+    final outras = izideskAbasDaEstacao(estacao).where((k) => k != chave).toList();
+    final String texto;
+    if (outras.isEmpty) {
+      texto = 'A tela de $nome fecha, e a Estação deixa de ser controlada.';
+    } else {
+      final pessoa = izideskSessoesDaEstacao.value[chave]?.daqui?.rotulo ?? nome;
+      final outrasPessoas = outras
+          .map((k) => izideskSessoesDaEstacao.value[k]?.daqui?.rotulo ?? '')
+          .where((r) => r.isNotEmpty)
+          .toList();
+      texto = 'A tela de $pessoa fecha, e aquele posto deixa de ser controlado.'
+          '${outrasPessoas.length == 1 ? ' O atendimento de ${outrasPessoas.first} continua na outra aba.' : ' Os outros atendimentos continuam nas outras abas.'}';
+    }
     final confirmou = await izideskPergunta(
       titulo: 'Encerrar o atendimento',
-      texto: 'A tela de $nome fecha, e a Estação deixa de ser controlada.',
+      texto: texto,
       confirmar: 'Encerrar',
     );
     if (!confirmou) return;
@@ -543,7 +592,11 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
 
   void onRemoveId(String id) async {
     // IZIDESK Operador: a aba da Estação fechou; o que se sabia das sessões dela sai.
-    if (izideskOperador) izideskEsqueceSessao(id);
+    if (izideskOperador) {
+      izideskEsqueceSessao(id);
+      izideskEsquecePedidoDePosto(id);
+      _izideskAtualizaAbasAbertas();
+    }
     if (izideskOperador && tabController.state.value.tabs.isEmpty) {
       // IZIDESK Operador: a janela nunca fica vazia; a última aba fechada volta a ser
       // "Nova Conexão". Fechar a janela é pelo X do cabeçalho.
@@ -696,7 +749,9 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
         ),
       ));
       if (izideskOperador) {
-        // A sessão toma o lugar da aba "Nova Conexão" que a pediu, como no Console.
+        _izideskAtualizaAbasAbertas();
+        // A sessão toma o lugar da aba "Nova Conexão" que a pediu, como no Console (ou da aba
+        // provisória do posto, ou da aba que trocou de pessoa para o posto).
         final aba = izideskAbaQuePediu.remove(id);
         if (!jaExistia &&
             aba != null &&

@@ -2838,6 +2838,36 @@ pub fn main_get_common(key: String) -> String {
             if let Some(ids) = key.strip_prefix("izidesk-operador-situacao:") {
                 return crate::izidesk_operador::situacao(ids);
             }
+            // IZIDESK Operador, dois atendimentos na mesma Estação (amostra atendimentos-v1):
+            // "sessão do motor|sid": pede a pessoa daquela sessão numa aba nova.
+            if let Some(pedido) = key.strip_prefix("izidesk-abre-posto:") {
+                if let Some((sessao, sid)) = pedido.split_once('|') {
+                    if let (Ok(sessao), Ok(sid)) =
+                        (SessionID::parse_str(sessao.trim()), sid.trim().parse::<u32>())
+                    {
+                        if let Some(s) = crate::flutter::sessions::get_session_by_session_id(&sessao)
+                        {
+                            s.izidesk_abre_posto(sid);
+                            return "ok".to_owned();
+                        }
+                    }
+                }
+                return "".to_owned();
+            }
+            // "motor do posto|motor do principal": o posto é da mesma Estação do principal.
+            if let Some(par) = key.strip_prefix("izidesk-operador-posto:") {
+                if let Some((posto, principal)) = par.split_once('|') {
+                    crate::izidesk_operador::registra_posto(posto.trim(), principal.trim());
+                }
+                return "".to_owned();
+            }
+            // "motor|pessoa": quem a aba atende agora (vai no nome da gravação).
+            if let Some(par) = key.strip_prefix("izidesk-operador-pessoa:") {
+                if let Some((motor, pessoa)) = par.split_once('|') {
+                    crate::izidesk_operador::registra_pessoa(motor.trim(), pessoa.trim());
+                }
+                return "".to_owned();
+            }
         }
     }
     if key == "is-printer-installed" {

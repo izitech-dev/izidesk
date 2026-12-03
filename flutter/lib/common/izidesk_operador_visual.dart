@@ -420,11 +420,29 @@ class IzSessao {
   }
 }
 
-/// O que a Estação contou das sessões dela: a lista e a sessão em que o IZIDESK está agora.
+/// Quem atende uma sessão da Estação agora (dois atendimentos, amostra aprovada
+/// atendimentos-v1): o IZIDESK principal (posto 0) ou um posto, com a ID do motor dele e quantos
+/// atendimentos ele tem.
+class IzPostoDaSessao {
+  final int sid;
+  final String id;
+  final int posto;
+  final int conexoes;
+  const IzPostoDaSessao(this.sid, this.id, this.posto, this.conexoes);
+}
+
+/// Quantos atendimentos uma Estação tem ao mesmo tempo, no máximo (o principal e 9 postos).
+const int kIzideskMaximoDeAtendimentos = 10;
+
+/// O que a Estação contou das sessões dela: a lista, a sessão em que o IZIDESK está agora e quem
+/// atende cada sessão. [varios] = a Estação atende mais de uma pessoa ao mesmo tempo (as de
+/// versão anterior não sabem).
 class IzSessoes {
   final List<IzSessao> lista;
   final int atual;
-  const IzSessoes(this.lista, this.atual);
+  final List<IzPostoDaSessao> postos;
+  final bool varios;
+  const IzSessoes(this.lista, this.atual, {this.postos = const [], this.varios = false});
 
   IzSessao? get daqui {
     for (final s in lista) {
@@ -434,6 +452,24 @@ class IzSessoes {
   }
 
   bool tem(int sid) => lista.any((s) => s.sid == sid);
+
+  IzPostoDaSessao? postoDa(int sid) {
+    for (final p in postos) {
+      if (p.sid == sid) return p;
+    }
+    return null;
+  }
+
+  /// Quantas sessões estão sendo atendidas agora (por este técnico ou por outro).
+  int get atendimentos => postos.where((p) => p.conexoes > 0).length;
+
+  /// A Estação chegou ao máximo de atendimentos: não abre outro posto.
+  bool get cheia =>
+      atendimentos >= kIzideskMaximoDeAtendimentos ||
+      postos.where((p) => p.posto > 0).length >= kIzideskMaximoDeAtendimentos - 1;
+
+  /// Quantas pessoas (fora as telas de login) estão usando o computador.
+  int get pessoas => lista.where((s) => !s.naTelaDeLogin).length;
 }
 
 /// As sessões de cada Estação aberta (pela ID do motor), atualizadas na hora.
@@ -466,7 +502,11 @@ class IzVolta {
 
   /// Desde quando a Estação está fora (para o diário dizer quanto tempo a volta levou).
   final DateTime desde;
-  const IzVolta(this.titulo, this.texto, this.geracao, this.desde);
+
+  /// A linha do pé do cartão: "Reconectando", ou "Conectando" no posto que acabou de abrir.
+  final String passo;
+  const IzVolta(this.titulo, this.texto, this.geracao, this.desde,
+      {this.passo = 'Reconectando'});
 }
 
 /// O cartão da volta de cada Estação aberta, por motor.
@@ -493,8 +533,519 @@ void izideskEsqueceSessao(String motor) {
   _izideskTrocandoPara.remove(motor);
   _izideskSaiu.remove(motor);
   _izideskPedidosSeguidos.remove(motor);
+  _izideskAbrindoPosto.remove(motor);
+  _izideskSessaoDoMotor.remove(motor);
+  _izideskPessoaAvisada.remove(motor);
   _izideskTiraVolta(motor);
   if (izideskAvisoDaSessao.value?.motor == motor) izideskAvisoDaSessao.value = null;
+}
+
+// ---------------------------------------------------------------- dois atendimentos
+//
+// Amostra aprovada atendimentos-v1: mais de uma pessoa do mesmo computador ao mesmo tempo, cada
+// uma na sua aba. A Estação abre um IZIDESK só no posto da pessoa (um "posto", com ID e senha de
+// uso único) e o Operador conecta nele numa aba nova. Na Plataforma a Estação continua uma só.
+
+/// Cada posto aberto (ID do motor) → o motor principal da Estação (a ID que veio da Plataforma).
+final Map<String, String> izideskPostoDe = {};
+
+/// A Estação de uma aba: o motor principal dela (a própria ID, fora de um posto).
+String izideskEstacaoDe(String motor) => izideskPostoDe[motor] ?? motor;
+
+/// As abas de sessão abertas na janela do programa (a chave de cada uma = a ID do motor). A
+/// janela mantém.
+final ValueNotifier<Set<String>> izideskAbasAbertas = ValueNotifier<Set<String>>({});
+
+/// As abas abertas de uma Estação (o principal e os postos dela).
+List<String> izideskAbasDaEstacao(String estacao) =>
+    izideskAbasAbertas.value.where((k) => izideskEstacaoDe(k) == estacao).toList();
+
+/// Conecta numa aba nova da janela do programa; abre uma aba provisória (o posto abrindo) e
+/// fecha uma aba pela chave. A janela liga as três.
+Future<void> Function(String motor, String senha)? izideskConectaNaJanela;
+void Function(String chave)? izideskAbreAbaProvisoria;
+void Function(String chave)? izideskFechaAbaPorChave;
+
+/// A sessão do motor de cada aba aberta (para pedir um posto por ela).
+final Map<String, SessionID> _izideskSessaoDoMotor = {};
+
+/// A sessão do motor de uma aba aberta, se houver.
+SessionID? izideskSessaoDoMotor(String motor) => _izideskSessaoDoMotor[motor];
+
+/// O posto que acabou de abrir (ID do motor) → a pessoa: o cartão "Abrindo o posto de …".
+final Map<String, String> _izideskAbrindoPosto = {};
+
+/// A pessoa que cada aba atende, já avisada ao motor (o nome da gravação leva a pessoa).
+final Map<String, String> _izideskPessoaAvisada = {};
+
+const String kIzideskPrefixoDoPosto = 'izidesk-posto-';
+
+/// A aba provisória de um posto abrindo (ela dá lugar à sessão quando o posto responde).
+bool izideskEhAbaProvisoria(String chave) => chave.startsWith(kIzideskPrefixoDoPosto);
+
+/// Um pedido de posto em andamento: a aba provisória mostra "Abrindo o posto de …" ou o erro.
+class IzPedidoDePosto {
+  final String estacao;
+  final SessionID sessionId;
+  final int sid;
+  final String pessoa;
+  final String rotulo;
+  final bool conectando;
+  final String? erro;
+  const IzPedidoDePosto(
+      {required this.estacao,
+      required this.sessionId,
+      required this.sid,
+      required this.pessoa,
+      required this.rotulo,
+      this.conectando = false,
+      this.erro});
+
+  IzPedidoDePosto copia({bool? conectando, String? erro, bool semErro = false}) =>
+      IzPedidoDePosto(
+          estacao: estacao,
+          sessionId: sessionId,
+          sid: sid,
+          pessoa: pessoa,
+          rotulo: rotulo,
+          conectando: conectando ?? this.conectando,
+          erro: semErro ? null : (erro ?? this.erro));
+}
+
+/// Os pedidos de posto em andamento, pela chave da aba provisória.
+final ValueNotifier<Map<String, IzPedidoDePosto>> izideskPedidosDePosto =
+    ValueNotifier<Map<String, IzPedidoDePosto>>({});
+
+void _izMudaPedido(String chave, IzPedidoDePosto? pedido) {
+  final mapa = Map<String, IzPedidoDePosto>.from(izideskPedidosDePosto.value);
+  if (pedido == null) {
+    mapa.remove(chave);
+  } else {
+    mapa[chave] = pedido;
+  }
+  izideskPedidosDePosto.value = mapa;
+}
+
+/// A aba provisória foi fechada (ou deu lugar à sessão): o pedido sai.
+void izideskEsquecePedidoDePosto(String chave) {
+  if (izideskPedidosDePosto.value.containsKey(chave)) _izMudaPedido(chave, null);
+}
+
+/// A frase de cada motivo de um posto não abrir.
+String _izMotivoDoPosto(String erro, String nome) => switch (erro) {
+      'limite' =>
+        'A $nome já tem $kIzideskMaximoDeAtendimentos atendimentos abertos, o máximo. Feche uma aba desta Estação para abrir outra.',
+      'sem-tela' => 'Essa sessão está sem tela agora (desconectada ou em segundo plano).',
+      'sessao-acabou' => 'A pessoa saiu do Windows antes de o posto abrir.',
+      'desligado' => 'O acesso às outras sessões está desligado na $nome.',
+      'nao-abriu' => 'A $nome não conseguiu abrir o IZIDESK nesse posto.',
+      'nao-respondeu' => 'A $nome não respondeu em 30 segundos.',
+      _ => 'A $nome não respondeu ao pedido.',
+    };
+
+/// "O atendimento de financeiro continua na outra aba." (as outras abas da mesma Estação).
+String _izOutrosAtendimentos(String estacao, String fora) {
+  final outros = izideskAbasDaEstacao(estacao)
+      .where((k) => k != fora)
+      .map((k) => izideskSessoesDaEstacao.value[k]?.daqui?.rotulo ?? '')
+      .where((r) => r.isNotEmpty)
+      .toList();
+  if (outros.isEmpty) return '';
+  if (outros.length == 1) return ' O atendimento de ${outros.first} continua na outra aba.';
+  return ' Os outros atendimentos continuam nas outras abas.';
+}
+
+/// "Nova aba": a pessoa da sessão [sessao] numa aba nova. O pedido vai pela conexão da aba
+/// [motorDaAba]; enquanto a Estação abre o posto, uma aba provisória mostra "Abrindo o posto
+/// de …". [abaQueSai] (a aba "Nova Conexão" que pediu) dá lugar a ela.
+void izideskAbreEmNovaAba(String motorDaAba, SessionID sessionId, IzSessao sessao,
+    {String? abaQueSai}) {
+  final estacao = izideskEstacaoDe(motorDaAba);
+  final chave = '$kIzideskPrefixoDoPosto$estacao-${sessao.sid}';
+  final nome = _izNomeDaEstacao(estacao);
+  _izMudaPedido(
+      chave,
+      IzPedidoDePosto(
+          estacao: estacao,
+          sessionId: sessionId,
+          sid: sessao.sid,
+          pessoa: sessao.rotulo,
+          rotulo: '$nome · ${sessao.rotulo}'));
+  izideskDiario('$nome: pediu ${sessao.rotulo} (sessão ${sessao.sid}) numa aba nova');
+  izideskAbreAbaProvisoria?.call(chave);
+  if (abaQueSai != null) izideskFechaAbaPorChave?.call(abaQueSai);
+  _izPedePosto(chave);
+}
+
+void _izPedePosto(String chave) {
+  final pedido = izideskPedidosDePosto.value[chave];
+  if (pedido == null) return;
+  bind
+      .mainGetCommon(key: 'izidesk-abre-posto:${pedido.sessionId}|${pedido.sid}')
+      .then((r) {
+    // Sem a conexão da aba que pediu (ela fechou), o pedido não sai.
+    if (r != 'ok') _izMarcaErroDoPosto(chave, 'servico');
+  });
+  // A Estação responde em até 30 s; sem resposta em 40 s, a aba mostra o erro.
+  Timer(const Duration(seconds: 40), () {
+    final ainda = izideskPedidosDePosto.value[chave];
+    if (ainda != null && ainda.erro == null && !ainda.conectando) {
+      _izMarcaErroDoPosto(chave, 'nao-respondeu');
+    }
+  });
+}
+
+void _izMarcaErroDoPosto(String chave, String erro) {
+  final pedido = izideskPedidosDePosto.value[chave];
+  if (pedido == null) return;
+  izideskDiario('${_izNomeDaEstacao(pedido.estacao)}: o posto de ${pedido.pessoa} não abriu ($erro)');
+  _izMudaPedido(chave, pedido.copia(erro: erro));
+}
+
+void _izTentaDeNovo(String chave) {
+  final pedido = izideskPedidosDePosto.value[chave];
+  if (pedido == null) return;
+  izideskDiario('${_izNomeDaEstacao(pedido.estacao)}: tentando de novo o posto de ${pedido.pessoa}');
+  _izMudaPedido(chave, pedido.copia(semErro: true, conectando: false));
+  _izPedePosto(chave);
+}
+
+/// A Estação respondeu qual motor atende uma sessão: o posto que abriu para a "Nova aba", ou o
+/// motor para onde esta aba vai (uma escolha de sessão que ela não podia fazer sozinha).
+void izideskAoReceberPosto(String motorDaAba, SessionID sessionId,
+    OverlayDialogManager dialogManager, String json) {
+  dynamic v;
+  try {
+    v = jsonDecode(json);
+  } catch (_) {
+    return;
+  }
+  if (v is! Map) return;
+  final sid = int.tryParse('${v['sid']}') ?? -1;
+  final id = '${v['id'] ?? ''}';
+  final senha = '${v['senha'] ?? ''}';
+  final erro = '${v['erro'] ?? ''}';
+  final posto = int.tryParse('${v['posto']}') ?? 0;
+  final troca = v['troca'] == true;
+  final estacao = izideskEstacaoDe(motorDaAba);
+  final nome = _izNomeDaEstacao(estacao);
+  final chave = '$kIzideskPrefixoDoPosto$estacao-$sid';
+  final pedido = troca ? null : izideskPedidosDePosto.value[chave];
+  final pessoa = pedido?.pessoa ?? _izPessoaDaSessao(motorDaAba, sid);
+
+  if (erro.isNotEmpty) {
+    if (pedido != null) {
+      _izMarcaErroDoPosto(chave, erro);
+    } else if (troca) {
+      _izideskPostoNaoAbriuNaTroca(motorDaAba, sessionId, dialogManager, sid, pessoa, erro);
+    }
+    return;
+  }
+  if (id.isEmpty) return;
+
+  // Já há uma aba neste motor: vai para ela.
+  if (izideskAbasAbertas.value.contains(id)) {
+    izideskDiario('$nome: $pessoa já está numa aba; indo para ela');
+    if (pedido != null) {
+      izideskEsquecePedidoDePosto(chave);
+      izideskFechaAbaPorChave?.call(chave);
+    }
+    if (troca) {
+      _izideskTiraVolta(motorDaAba);
+      _izideskTrocandoPara.remove(motorDaAba);
+      final atual = izideskSessoesDaEstacao.value[motorDaAba]?.atual;
+      if (atual != null) _izideskSessaoEscolhida[motorDaAba] = atual;
+    }
+    izideskTrazAbaParaFrente?.call(id);
+    return;
+  }
+
+  // A aba que sai quando a nova abrir: a provisória, ou esta (na troca).
+  final sai = pedido != null ? chave : (troca ? motorDaAba : null);
+  if (pedido != null) _izMudaPedido(chave, pedido.copia(conectando: true));
+  if (troca) {
+    _izideskTiraVolta(motorDaAba);
+    _izideskTrocandoPara.remove(motorDaAba);
+  }
+
+  if (posto == 0) {
+    // A sessão é do IZIDESK principal da Estação: a aba entra nele, com a senha da Plataforma.
+    _izAbreNoPrincipal(id, sid, sai, pessoa);
+    return;
+  }
+
+  izideskPostoDe[id] = estacao;
+  izideskNomesDasSessoes[id] = izideskNomesDasSessoes[estacao] ?? nome;
+  bind.mainGetCommon(key: 'izidesk-operador-posto:$id|$estacao').ignore();
+  _izideskSessaoEscolhida[id] = sid;
+  _izideskAbrindoPosto[id] = pessoa;
+  if (sai != null) izideskAbaQuePediu[id] = sai;
+  izideskMostraVolta(id);
+  izideskDiario('$nome: $pessoa (sessão $sid) está no posto $posto; conectando numa aba nova');
+  izideskConectaNaJanela?.call(id, senha);
+}
+
+/// A pessoa da sessão [sid] pela lista que a aba [motor] tem.
+String _izPessoaDaSessao(String motor, int sid) {
+  final sessoes = izideskSessoesDaEstacao.value[motor];
+  if (sessoes == null) return 'a sessão $sid';
+  for (final s in sessoes.lista) {
+    if (s.sid == sid) return s.rotulo;
+  }
+  return 'a sessão $sid';
+}
+
+/// A sessão escolhida é do IZIDESK principal e não há aba nele: conecta com a senha da
+/// Plataforma e fica na sessão escolhida (sem perguntar de novo).
+Future<void> _izAbreNoPrincipal(String principal, int sid, String? sai, String pessoa) async {
+  var senha = '';
+  try {
+    final r = jsonDecode(
+        await bind.mainGetCommon(key: 'izidesk-operador-senha-de-novo:$principal'));
+    if (r is Map && r['ok'] == true) senha = '${r['password'] ?? ''}';
+  } catch (_) {}
+  if (senha.isEmpty) {
+    izideskDiario('${_izNomeDaEstacao(principal)}: a Plataforma não devolveu a senha para '
+        'entrar em $pessoa');
+    if (sai != null && izideskEhAbaProvisoria(sai)) _izMarcaErroDoPosto(sai, 'servico');
+    return;
+  }
+  _izideskSessaoEscolhida[principal] = sid;
+  if (sai != null) izideskAbaQuePediu[principal] = sai;
+  izideskDiario('${_izNomeDaEstacao(principal)}: $pessoa está no IZIDESK principal; conectando '
+      'numa aba nova');
+  await izideskConectaNaJanela?.call(principal, senha);
+}
+
+/// A troca de sessão desta aba virou um posto, e ele não abriu: o aviso, com "Escolher outra" e
+/// "Tentar de novo".
+Future<void> _izideskPostoNaoAbriuNaTroca(String motor, SessionID sessionId,
+    OverlayDialogManager dialogManager, int sid, String pessoa, String erro) async {
+  _izideskTiraVolta(motor);
+  _izideskTrocandoPara.remove(motor);
+  final nome = _izNomeDaEstacao(izideskEstacaoDe(motor));
+  izideskDiario('$nome: $pessoa (sessão $sid) ficou sem IZIDESK ($erro)');
+  izideskTrazAbaParaFrente?.call(motor);
+  dialogManager.dismissAll();
+  final resposta = await dialogManager.show<bool>((setState, close, context) {
+    return IzDialogo(
+      aoConfirmar: () => close(true),
+      aoCancelar: () => close(false),
+      corpo: _IzAvisoFinal(
+        icone: 'usuarios',
+        titulo: 'Não consegui abrir o posto de $pessoa',
+        texto: _izMotivoDoPosto(erro, nome),
+        textoDoFechar: 'Escolher outra',
+        aoFechar: () => close(false),
+        aoTentar: () => close(true),
+      ),
+    );
+  }, tag: _kIzideskTagDoAvisoFinal);
+  final sessoes = izideskSessoesDaEstacao.value[motor];
+  if (resposta == true && sessoes != null && sessoes.tem(sid)) {
+    final alvo = sessoes.lista.firstWhere((s) => s.sid == sid);
+    _izideskEntraNa(motor, sessionId, alvo, sessoes.atual);
+  } else if (resposta == false && sessoes != null) {
+    _izideskMostraEscolha(motor, sessionId, dialogManager, sessoes, modo: IzModoDaLista.barra);
+  }
+}
+
+/// A aba provisória de um posto: "Abrindo o posto de …" até a sessão tomar o lugar dela, ou o
+/// aviso de que não abriu (Fechar aba / Tentar de novo).
+class IzideskAbaDoPosto extends StatelessWidget {
+  final String chave;
+  const IzideskAbaDoPosto({Key? key, required this.chave}) : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      color: const Color(0xFF0E2233),
+      child: ValueListenableBuilder<Map<String, IzPedidoDePosto>>(
+        valueListenable: izideskPedidosDePosto,
+        builder: (context, pedidos, _) {
+          final pedido = pedidos[chave];
+          if (pedido == null) return const SizedBox.shrink();
+          final nome = _izNomeDaEstacao(pedido.estacao);
+          final outros = _izOutrosAtendimentos(pedido.estacao, '');
+          if (pedido.erro != null) {
+            return _IzAvisoFinal(
+              icone: 'alerta',
+              titulo: 'Não consegui abrir o posto de ${pedido.pessoa}',
+              texto: '${_izMotivoDoPosto(pedido.erro!, nome)}$outros',
+              textoDoFechar: 'Fechar aba',
+              aoFechar: () => izideskFechaAbaPorChave?.call(chave),
+              aoTentar: () => _izTentaDeNovo(chave),
+            );
+          }
+          return _IzCartaoDaVolta(
+            titulo: pedido.pessoa == 'tela de login'
+                ? 'Abrindo a tela de login do posto'
+                : 'Abrindo o posto de ${pedido.pessoa}',
+            texto: 'A $nome está preparando um IZIDESK só para este posto.$outros',
+            passo: pedido.conectando ? 'Conectando' : 'Preparando o posto',
+            aoCancelar: () => izideskFechaAbaPorChave?.call(chave),
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// Conectar numa Estação que já tem aba, com mais de uma pessoa usando o computador: "Voltar
+/// para a aba" ou "Atender outra pessoa" (a lista; a escolhida ganha uma aba nova no lugar da
+/// aba "Nova Conexão" [abaQuePediu]). Devolve false quando não há o que perguntar (uma pessoa
+/// só, ou a Estação de versão anterior): o Conectar segue como sempre, indo para a aba aberta.
+bool izideskPerguntaEstacaoAberta(String estacao, String abaQuePediu) {
+  final abas = izideskAbasDaEstacao(estacao);
+  if (abas.isEmpty) return false;
+  // A lista mais nova entre as abas da Estação, e a conexão de uma delas para pedir o posto.
+  IzSessoes? sessoes;
+  String? abaDaLista;
+  for (final aba in abas) {
+    final s = izideskSessoesDaEstacao.value[aba];
+    if (s != null && izideskSessaoDoMotor(aba) != null) {
+      sessoes = s;
+      abaDaLista = aba;
+    }
+  }
+  if (sessoes == null || abaDaLista == null || !sessoes.varios || sessoes.lista.length < 2) {
+    return false;
+  }
+  final IzSessoes lista = sessoes;
+  final String aba = abaDaLista;
+  final SessionID? sessaoDaAba = izideskSessaoDoMotor(aba);
+  if (sessaoDaAba == null) return false;
+  final nome = _izNomeDaEstacao(estacao);
+  final atendidas = abas
+      .map((k) => izideskSessoesDaEstacao.value[k]?.daqui?.rotulo ?? '')
+      .where((r) => r.isNotEmpty)
+      .toList();
+  final quem = atendidas.isEmpty
+      ? 'esta Estação'
+      : atendidas.length == 1
+          ? atendidas.first
+          : '${atendidas.sublist(0, atendidas.length - 1).join(', ')} e ${atendidas.last}';
+  final abertasNaLista = lista.lista
+      .where((s) => !s.naTelaDeLogin)
+      .where((s) {
+        final p = lista.postoDa(s.sid);
+        return p != null && abas.contains(p.id);
+      })
+      .length;
+  final restam = lista.pessoas - abertasNaLista;
+  final ultima = abas.last;
+  izideskDiario('$nome: Conectar com a Estação já aberta; perguntou');
+  gFFI.dialogManager.show((setState, close, context) {
+    final c = IzCores.of(context);
+    return IzDialogo(
+      aoCancelar: () => close(),
+      corpo: _izVeu(Container(
+        width: 450,
+        padding: const EdgeInsets.fromLTRB(22, 22, 22, 18),
+        decoration: _izCaixaDoDialogo(c),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                izQuadroDoIcone(c, 'usuarios'),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const SizedBox(height: 2),
+                      Text('$nome já está aberta',
+                          style: izTexto(17, c.texto, w: FontWeight.w800)),
+                      const SizedBox(height: 4),
+                      Text(
+                          restam > 0
+                              ? 'Você está atendendo $quem nesta Estação, e outras $restam '
+                                  '${restam == 1 ? 'pessoa está' : 'pessoas estão'} usando este '
+                                  'computador agora.'
+                              : 'Você está atendendo $quem nesta Estação.',
+                          style: izTexto(13.4, c.texto2, lh: 19)),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 18),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                izBotao(c, 'Voltar para a aba', aoTocar: () {
+                  close();
+                  izideskTrazAbaParaFrente?.call(ultima);
+                }),
+                const SizedBox(width: 8),
+                izBotao(c, 'Atender outra pessoa',
+                    tipo: IzTipoDeBotao.principal, icone: 'mais', aoTocar: () {
+                  close();
+                  _izideskMostraEscolha(aba, sessaoDaAba, gFFI.dialogManager,
+                      izideskSessoesDaEstacao.value[aba] ?? lista,
+                      modo: IzModoDaLista.console, abaQuePediu: abaQuePediu);
+                }),
+              ],
+            ),
+          ],
+        ),
+      )),
+    );
+  });
+  return true;
+}
+
+/// Avisa ao motor quem a aba atende (numa Estação com mais de uma pessoa): o nome da gravação e
+/// o título da Transferência de arquivos levam a pessoa.
+void _izAvisaAPessoa(String motor, IzSessoes sessoes) {
+  final pessoa = sessoes.lista.length > 1 ? (sessoes.daqui?.rotulo ?? '') : '';
+  if (_izideskPessoaAvisada[motor] == pessoa) return;
+  _izideskPessoaAvisada[motor] = pessoa;
+  bind.mainGetCommon(key: 'izidesk-operador-pessoa:$motor|$pessoa').ignore();
+  // A janela da Transferência de arquivos é outra, sem esta memória: lê a lista gravada.
+  try {
+    final cru = bind.mainGetLocalOption(key: _kChaveDasPessoas);
+    final mapa = cru.isEmpty ? <String, dynamic>{} : Map<String, dynamic>.from(jsonDecode(cru));
+    if (pessoa.isEmpty) {
+      mapa.remove(motor);
+    } else {
+      mapa[motor] = {'estacao': _izNomeDaEstacao(izideskEstacaoDe(motor)), 'pessoa': pessoa};
+    }
+    bind.mainSetLocalOption(key: _kChaveDasPessoas, value: jsonEncode(mapa));
+  } catch (_) {
+    // Sem a lista, o título fica só com a Estação.
+  }
+}
+
+const String _kChaveDasPessoas = 'izidesk-operador-pessoas';
+
+/// A pessoa que a aba do motor atende, pela lista gravada (a janela da Transferência de
+/// arquivos); "" numa Estação de uma pessoa só.
+String izideskPessoaGravada(String motor) {
+  try {
+    final cru = bind.mainGetLocalOption(key: _kChaveDasPessoas);
+    if (cru.isEmpty) return '';
+    final mapa = jsonDecode(cru);
+    if (mapa is! Map) return '';
+    final item = mapa[motor];
+    if (item is Map) return '${item['pessoa'] ?? ''}';
+  } catch (_) {}
+  return '';
+}
+
+String _izEstacaoGravadaDoPosto(String motor) {
+  try {
+    final cru = bind.mainGetLocalOption(key: _kChaveDasPessoas);
+    if (cru.isEmpty) return '';
+    final mapa = jsonDecode(cru);
+    if (mapa is! Map) return '';
+    final item = mapa[motor];
+    if (item is Map) return '${item['estacao'] ?? ''}';
+  } catch (_) {}
+  return '';
 }
 
 String _izNomeDaEstacao(String motor) => izideskNomeDaEstacao(motor);
@@ -513,19 +1064,22 @@ String izideskNomeDaEstacao(String motor) {
 String izideskNomeGravado(String motor) {
   try {
     final cru = bind.mainGetLocalOption(key: 'izidesk-operador-estacoes');
-    if (cru.isEmpty) return motor;
-    final lista = jsonDecode(cru);
-    if (lista is! List) return motor;
-    for (final j in lista) {
-      if (j is! Map || '${j['motor'] ?? ''}' != motor) continue;
-      final apelido = '${j['apelido'] ?? ''}'.trim();
-      final nome = '${j['nome'] ?? ''}'.trim();
-      if (apelido.isNotEmpty) return apelido.toUpperCase();
-      if (nome.isNotEmpty) return nome.toUpperCase();
+    final lista = cru.isEmpty ? null : jsonDecode(cru);
+    if (lista is List) {
+      for (final j in lista) {
+        if (j is! Map || '${j['motor'] ?? ''}' != motor) continue;
+        final apelido = '${j['apelido'] ?? ''}'.trim();
+        final nome = '${j['nome'] ?? ''}'.trim();
+        if (apelido.isNotEmpty) return apelido.toUpperCase();
+        if (nome.isNotEmpty) return nome.toUpperCase();
+      }
     }
   } catch (_) {
     // Sem a lista, fica a ID.
   }
+  // Um posto (dois atendimentos): a Estação dele, gravada quando a aba abriu.
+  final doPosto = _izEstacaoGravadaDoPosto(motor);
+  if (doPosto.isNotEmpty) return doPosto.toUpperCase();
   return motor;
 }
 
@@ -544,7 +1098,20 @@ IzSessoes? _izLeSessoes(String json, {int? atual}) {
       lista.add(IzSessao.doMotor(sid, '${s['nome'] ?? s['name'] ?? ''}'));
     }
     final agora = v is Map ? int.tryParse('${v['atual']}') : atual;
-    return IzSessoes(lista, agora ?? -1);
+    final postos = <IzPostoDaSessao>[];
+    final cruDosPostos = v is Map ? v['postos'] : null;
+    if (cruDosPostos is List) {
+      for (final p in cruDosPostos) {
+        if (p is! Map) continue;
+        final sid = int.tryParse('${p['sid']}');
+        final id = '${p['id'] ?? ''}';
+        if (sid == null || id.isEmpty) continue;
+        postos.add(IzPostoDaSessao(sid, id, int.tryParse('${p['posto']}') ?? 0,
+            int.tryParse('${p['conexoes']}') ?? 0));
+      }
+    }
+    return IzSessoes(lista, agora ?? -1,
+        postos: postos, varios: v is Map && v['varios'] == true);
   } catch (_) {
     return null;
   }
@@ -572,13 +1139,15 @@ void _izideskAvisa(IzAvisoDaSessao aviso) {
 }
 
 /// A Estação mandou as sessões dela: na entrada e a cada mudança (alguém entrou ou saiu).
-void izideskAoReceberSessoes(String motor, String json) {
+void izideskAoReceberSessoes(String motor, SessionID sessionId, String json) {
   final novas = _izLeSessoes(json);
   if (novas == null) return;
+  _izideskSessaoDoMotor[motor] = sessionId;
   final antes = izideskSessoesDaEstacao.value[motor];
   final mapa = Map<String, IzSessoes>.from(izideskSessoesDaEstacao.value);
   mapa[motor] = novas;
   izideskSessoesDaEstacao.value = mapa;
+  _izAvisaAPessoa(motor, novas);
 
   // O diário: onde a Estação está e se é a sessão escolhida.
   final escolhida = _izideskSessaoEscolhida[motor];
@@ -682,6 +1251,13 @@ void izideskAoPedirEscolha(String motor, SessionID sessionId,
   final escolhida = _izideskSessaoEscolhida[motor];
   if (escolhida != null) {
     final daqui = sessoes.daqui;
+    // A Estação já está na sessão escolhida (a aba aberta para uma pessoa certa): fica nela.
+    if (escolhida == sessoes.atual && sessoes.tem(escolhida)) {
+      izideskDiario('${_izNomeDaEstacao(motor)}: a Estação já está na sessão escolhida '
+          '($escolhida); fica nela');
+      bind.sessionSendSelectedSessionId(sessionId: sessionId, sid: '$escolhida');
+      return;
+    }
     if (sessoes.tem(escolhida) && escolhida != sessoes.atual) {
       final alvo = sessoes.lista.firstWhere((s) => s.sid == escolhida);
       // A Estação voltou numa sessão que não é a escolhida: pede de novo, mas não para sempre.
@@ -705,7 +1281,7 @@ void izideskAoPedirEscolha(String motor, SessionID sessionId,
       return;
     }
   }
-  _izideskMostraEscolha(motor, sessionId, dialogManager, sessoes, naEntrada: true);
+  _izideskMostraEscolha(motor, sessionId, dialogManager, sessoes, modo: IzModoDaLista.entrada);
 }
 
 /// A Estação não ficou na sessão escolhida depois de [_kIzideskPedidosAteDesistir] pedidos
@@ -739,7 +1315,7 @@ Future<void> _izideskDesiste(String motor, SessionID sessionId,
     _izideskEntraNa(motor, sessionId, alvo, sessoes.atual);
   } else if (resposta == false) {
     final atuais = izideskSessoesDaEstacao.value[motor] ?? sessoes;
-    _izideskMostraEscolha(motor, sessionId, dialogManager, atuais, naEntrada: true);
+    _izideskMostraEscolha(motor, sessionId, dialogManager, atuais, modo: IzModoDaLista.entrada);
   }
 }
 
@@ -754,17 +1330,36 @@ void izideskAbreTrocaDeSessao(
     String motor, SessionID sessionId, OverlayDialogManager dialogManager) {
   final sessoes = izideskSessoesDaEstacao.value[motor];
   if (sessoes == null || sessoes.lista.length < 2) return;
-  _izideskMostraEscolha(motor, sessionId, dialogManager, sessoes, naEntrada: false);
+  _izideskMostraEscolha(motor, sessionId, dialogManager, sessoes, modo: IzModoDaLista.barra);
+}
+
+/// De onde a lista "Quem você vai atender?" foi aberta.
+enum IzModoDaLista {
+  /// Ao conectar: um clique entra na pessoa; "Fechar conexão".
+  entrada,
+
+  /// O botão "Trocar de sessão" da barra: "Trocar para cá" e "Nova aba" (amostra
+  /// atendimentos-v1, item 1).
+  barra,
+
+  /// "Atender outra pessoa", do Conectar numa Estação já aberta: a escolhida ganha uma aba nova
+  /// (item 2).
+  console,
 }
 
 void _izideskMostraEscolha(String motor, SessionID sessionId,
     OverlayDialogManager dialogManager, IzSessoes sessoes,
-    {required bool naEntrada}) {
+    {required IzModoDaLista modo, String? abaQuePediu}) {
+  final naEntrada = modo == IzModoDaLista.entrada;
   // A escolha toma o lugar do que estiver na tela (o cartão da volta, "Conectado, esperando a
   // imagem"): sem escolher, a Estação não manda imagem.
-  _izideskTiraVolta(motor);
-  izideskDiario('${_izNomeDaEstacao(motor)}: mostrou a escolha de sessão '
-      '(${naEntrada ? 'na entrada' : 'pelo botão Trocar de sessão'}); sessões: ${_izResumo(sessoes)}');
+  if (modo != IzModoDaLista.console) _izideskTiraVolta(motor);
+  izideskDiario('${_izNomeDaEstacao(izideskEstacaoDe(motor))}: mostrou a escolha de sessão '
+      '(${switch (modo) {
+        IzModoDaLista.entrada => 'na entrada',
+        IzModoDaLista.barra => 'pelo botão Trocar de sessão',
+        IzModoDaLista.console => 'pelo Conectar, para uma aba nova',
+      }}); sessões: ${_izResumo(sessoes)}');
   dialogManager.dismissAll();
   dialogManager.show((setState, close, context) {
     void sai() {
@@ -779,13 +1374,23 @@ void _izideskMostraEscolha(String motor, SessionID sessionId,
       aoCancelar: naEntrada ? null : () => close(),
       corpo: _IzEscolhaDeSessao(
         sessoes: sessoes,
-        naEntrada: naEntrada,
+        modo: modo,
+        motor: motor,
         aoSair: sai,
         aoEscolher: (sessao) {
           close();
           // Uma escolha do técnico recomeça a contagem dos pedidos seguidos.
           _izideskPedidosSeguidos.remove(motor);
           _izideskEntraNa(motor, sessionId, sessao, sessoes.atual);
+        },
+        aoNovaAba: (sessao) {
+          close();
+          izideskAbreEmNovaAba(motor, sessionId, sessao,
+              abaQueSai: modo == IzModoDaLista.console ? abaQuePediu : null);
+        },
+        aoIrParaAba: (outra) {
+          close();
+          izideskTrazAbaParaFrente?.call(outra);
         },
       ),
     );
@@ -811,6 +1416,18 @@ void _izideskEntraNa(String motor, SessionID sessionId, IzSessao sessao, int atu
 /// O cartão que fica na tela enquanto a conexão volta, no lugar do aviso de erro: a troca de
 /// sessão, a pessoa que saiu do Windows ou uma queda.
 (String, String) _izideskTextoDaVolta(String motor) {
+  // O posto que acabou de abrir para uma pessoa (dois atendimentos, atendimentos-v1).
+  final abrindo = _izideskAbrindoPosto[motor];
+  if (abrindo != null) {
+    final estacao = izideskEstacaoDe(motor);
+    return (
+      abrindo == 'tela de login'
+          ? 'Abrindo a tela de login do posto'
+          : 'Abrindo o posto de $abrindo',
+      'A ${_izNomeDaEstacao(estacao)} está preparando um IZIDESK só para este posto.'
+          '${_izOutrosAtendimentos(estacao, motor)}',
+    );
+  }
   final trocando = _izideskTrocandoPara[motor];
   if (trocando != null) {
     return (
@@ -853,7 +1470,8 @@ void izideskMostraVolta(String motor) {
   final (titulo, texto) =
       atual != null ? (atual.titulo, atual.texto) : _izideskTextoDaVolta(motor);
   final mapa = Map<String, IzVolta>.from(izideskVoltas.value);
-  mapa[motor] = IzVolta(titulo, texto, ++_izideskGeracaoDaVolta, atual?.desde ?? DateTime.now());
+  mapa[motor] = IzVolta(titulo, texto, ++_izideskGeracaoDaVolta, atual?.desde ?? DateTime.now(),
+      passo: _izideskAbrindoPosto.containsKey(motor) ? 'Conectando' : 'Reconectando');
   izideskVoltas.value = mapa;
 }
 
@@ -872,6 +1490,7 @@ void _izideskTiraVolta(String motor) {
 /// A conexão voltou: o cartão sai. [como] vai para o diário.
 void izideskAcabouAVolta(String motor, {String como = 'a imagem chegou'}) {
   final volta = izideskVoltas.value[motor];
+  _izideskAbrindoPosto.remove(motor);
   _izideskTrocandoPara.remove(motor);
   _izideskSaiu.remove(motor);
   _izideskFoiParaOFundo.remove(motor);
@@ -912,7 +1531,8 @@ class IzideskCamadaDaVolta extends StatelessWidget {
         final volta = voltas[motor];
         if (volta == null) return const SizedBox.shrink();
         return AbsorbPointer(
-          child: _IzCartaoDaVolta(titulo: volta.titulo, texto: volta.texto),
+          child: _IzCartaoDaVolta(
+              titulo: volta.titulo, texto: volta.texto, passo: volta.passo),
         );
       },
     );
@@ -1699,23 +2319,39 @@ void izideskMostraConectando(OverlayDialogManager dialogManager, String motor,
   }, tag: tag);
 }
 
-/// "Quem você vai atender?": as pessoas usando agora e as telas de login.
+/// "Quem você vai atender?": as pessoas usando agora e as telas de login. Pela barra (amostra
+/// atendimentos-v1, item 1), cada pessoa tem "Trocar para cá" e "Nova aba"; quem já está numa
+/// aba deste Operador aparece com "Na aba ao lado"; embaixo, quantos atendimentos a Estação tem.
 class _IzEscolhaDeSessao extends StatelessWidget {
   final IzSessoes sessoes;
-  final bool naEntrada;
+  final IzModoDaLista modo;
+
+  /// A aba que abriu a lista (a ID do motor).
+  final String motor;
   final VoidCallback aoSair;
   final void Function(IzSessao sessao) aoEscolher;
+  final void Function(IzSessao sessao) aoNovaAba;
+  final void Function(String motor) aoIrParaAba;
   const _IzEscolhaDeSessao({
     Key? key,
     required this.sessoes,
-    required this.naEntrada,
+    required this.modo,
+    required this.motor,
     required this.aoSair,
     required this.aoEscolher,
+    required this.aoNovaAba,
+    required this.aoIrParaAba,
   }) : super(key: key);
 
   @override
   Widget build(BuildContext context) {
     final c = IzCores.of(context);
+    final naEntrada = modo == IzModoDaLista.entrada;
+    final nome = _izNomeDaEstacao(izideskEstacaoDe(motor));
+    // Uma Estação de versão anterior não atende duas pessoas: a lista fica como sempre.
+    final antigo = !naEntrada && !sessoes.varios;
+    final cheia = !naEntrada && !antigo && sessoes.cheia;
+    final abas = izideskAbasAbertas.value;
     final pessoas = sessoes.lista.where((s) => !s.naTelaDeLogin).toList()
       ..sort((a, b) {
         if (a.tipo == 'principal' && b.tipo != 'principal') return -1;
@@ -1728,9 +2364,78 @@ class _IzEscolhaDeSessao extends StatelessWidget {
           child: Text(texto.toUpperCase(),
               style: izTexto(11, c.apagado, w: FontWeight.w700, ls: 0.9)),
         );
+    Widget linha(IzSessao s) {
+      final posto = sessoes.postoDa(s.sid);
+      final aqui = modo == IzModoDaLista.barra && s.sid == sessoes.atual;
+      // Numa aba deste Operador (pela barra, fora a que abriu a lista; pelo Conectar, qualquer
+      // aba).
+      final abaAoLado = !naEntrada &&
+              posto != null &&
+              (modo == IzModoDaLista.console || posto.id != motor) &&
+              abas.contains(posto.id)
+          ? posto.id
+          : null;
+      final outroTecnico = !naEntrada &&
+          !aqui &&
+          abaAoLado == null &&
+          posto != null &&
+          posto.conexoes > 0 &&
+          !abas.contains(posto.id);
+      final _IzAcaoDaLinha acao;
+      if (aqui) {
+        acao = _IzAcaoDaLinha.nada;
+      } else if (abaAoLado != null) {
+        acao = _IzAcaoDaLinha.irParaAba;
+      } else if (naEntrada || antigo) {
+        acao = _IzAcaoDaLinha.entrar;
+      } else if (modo == IzModoDaLista.console) {
+        acao = _IzAcaoDaLinha.atender;
+      } else {
+        acao = _IzAcaoDaLinha.trocarOuNova;
+      }
+      return _IzLinhaDeSessao(
+        sessao: s,
+        acao: acao,
+        selo: aqui ? 'Você está aqui' : (abaAoLado != null ? 'Na aba ao lado' : null),
+        seloAqui: aqui,
+        outroTecnico: outroTecnico,
+        novaDesligada: cheia,
+        aoEntrar: () => aoEscolher(s),
+        aoNova: () => aoNovaAba(s),
+        aoIr: abaAoLado == null ? null : () => aoIrParaAba(abaAoLado),
+      );
+    }
+
+    final String texto;
+    if (modo == IzModoDaLista.console) {
+      texto = 'Este computador está com mais de uma pessoa usando ao mesmo tempo. Quem você '
+          'escolher ganha uma aba nova.';
+    } else {
+      texto = 'Este computador está com mais de uma pessoa usando ao mesmo tempo. Escolha a sessão.';
+    }
+    Widget faixa(String icone, String frase, {bool ruim = false}) => Container(
+          margin: const EdgeInsets.only(top: 12),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: ruim ? c.ruimSuave : c.cianoSuave,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 1),
+                child: izIcone(icone, 16, ruim ? c.ruim : c.ciano),
+              ),
+              const SizedBox(width: 10),
+              Expanded(child: Text(frase, style: izTexto(12.8, c.texto2, lh: 18))),
+            ],
+          ),
+        );
+    final conta = sessoes.atendimentos;
     return _izVeu(Container(
-      width: 470,
-      constraints: const BoxConstraints(maxHeight: 560),
+      width: 560,
+      constraints: const BoxConstraints(maxHeight: 600),
       padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
       decoration: _izCaixaDoDialogo(c),
       child: Column(
@@ -1757,42 +2462,70 @@ class _IzEscolhaDeSessao extends StatelessWidget {
                     Text('Quem você vai atender?',
                         style: izTexto(17, c.texto, w: FontWeight.w800)),
                     const SizedBox(height: 4),
-                    Text(
-                        'Este computador está com mais de uma pessoa usando ao mesmo tempo. '
-                        'Escolha a sessão.',
-                        style: izTexto(13.4, c.texto2, lh: 19)),
+                    Text(texto, style: izTexto(13.4, c.texto2, lh: 19)),
+                    if (modo == IzModoDaLista.barra && !antigo) ...[
+                      const SizedBox(height: 6),
+                      Text.rich(
+                        TextSpan(
+                          style: izTexto(12.6, c.apagado, lh: 18),
+                          children: [
+                            TextSpan(
+                                text: 'Trocar para cá',
+                                style: izTexto(12.6, c.texto2, w: FontWeight.w700, lh: 18)),
+                            const TextSpan(text: ' muda esta aba para a pessoa. '),
+                            TextSpan(
+                                text: 'Nova aba',
+                                style: izTexto(12.6, c.texto2, w: FontWeight.w700, lh: 18)),
+                            const TextSpan(
+                                text: ' atende a pessoa ao mesmo tempo, sem sair desta.'),
+                          ],
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),
             ],
           ),
+          if (antigo)
+            faixa(
+                'info',
+                'Para atender duas pessoas ao mesmo tempo, a $nome precisa do IZIDESK 2.0.0.24 '
+                    'ou mais novo. Com o que ela tem hoje, dá para trocar de pessoa, como sempre.')
+          else if (cheia)
+            faixa(
+                'alerta',
+                'A $nome já tem $kIzideskMaximoDeAtendimentos atendimentos abertos, o máximo. '
+                    'Feche uma aba desta Estação para abrir outra.',
+                ruim: true),
           Flexible(
             child: IzListaQueEsmaece(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   if (pessoas.isNotEmpty) grupo('Pessoas usando agora'),
-                  for (final s in pessoas)
-                    _IzLinhaDeSessao(
-                      sessao: s,
-                      aqui: !naEntrada && s.sid == sessoes.atual,
-                      aoEscolher: () => aoEscolher(s),
-                    ),
+                  for (final s in pessoas) linha(s),
                   if (logins.isNotEmpty) grupo('Telas de login'),
-                  for (final s in logins)
-                    _IzLinhaDeSessao(
-                      sessao: s,
-                      aqui: !naEntrada && s.sid == sessoes.atual,
-                      aoEscolher: () => aoEscolher(s),
-                    ),
+                  for (final s in logins) linha(s),
                 ],
               ),
             ),
           ),
-          const SizedBox(height: 18),
+          const SizedBox(height: 16),
           Row(
-            mainAxisAlignment: MainAxisAlignment.end,
             children: [
+              if (!naEntrada && !antigo)
+                Expanded(
+                  child: Text(
+                    cheia
+                        ? '$conta de $kIzideskMaximoDeAtendimentos atendimentos nesta Estação · o máximo'
+                        : '$conta de $kIzideskMaximoDeAtendimentos atendimentos nesta Estação',
+                    style: izTexto(12.4, cheia ? c.ruim : c.apagado,
+                        w: cheia ? FontWeight.w700 : FontWeight.w400, mono: true),
+                  ),
+                )
+              else
+                const Spacer(),
               _izBotao(c, naEntrada ? 'Fechar conexão' : 'Cancelar', aoTocar: aoSair),
             ],
           ),
@@ -1802,29 +2535,86 @@ class _IzEscolhaDeSessao extends StatelessWidget {
   }
 }
 
+/// O que um clique numa pessoa da lista faz.
+enum _IzAcaoDaLinha {
+  /// Entra na pessoa (esta aba vai para ela): na entrada e na Estação de versão anterior.
+  entrar,
+
+  /// Atende numa aba nova (do Conectar numa Estação já aberta).
+  atender,
+
+  /// Vai para a aba ao lado, onde a pessoa já está.
+  irParaAba,
+
+  /// Os dois botões: "Trocar para cá" e "Nova aba" (aparecem com o mouse em cima).
+  trocarOuNova,
+
+  /// A pessoa desta aba ("Você está aqui").
+  nada,
+}
+
 class _IzLinhaDeSessao extends StatelessWidget {
   final IzSessao sessao;
-  final bool aqui;
-  final VoidCallback aoEscolher;
-  const _IzLinhaDeSessao(
-      {Key? key, required this.sessao, required this.aqui, required this.aoEscolher})
-      : super(key: key);
+  final _IzAcaoDaLinha acao;
+  final String? selo;
+  final bool seloAqui;
+  final bool outroTecnico;
+  final bool novaDesligada;
+  final VoidCallback aoEntrar;
+  final VoidCallback aoNova;
+  final VoidCallback? aoIr;
+  const _IzLinhaDeSessao({
+    Key? key,
+    required this.sessao,
+    required this.acao,
+    this.selo,
+    this.seloAqui = false,
+    this.outroTecnico = false,
+    this.novaDesligada = false,
+    required this.aoEntrar,
+    required this.aoNova,
+    this.aoIr,
+  }) : super(key: key);
 
   @override
   Widget build(BuildContext context) {
     final c = IzCores.of(context);
     final login = sessao.naTelaDeLogin;
+    final VoidCallback? aoTocar = switch (acao) {
+      _IzAcaoDaLinha.entrar => aoEntrar,
+      _IzAcaoDaLinha.atender => aoNova,
+      _IzAcaoDaLinha.irParaAba => aoIr,
+      _ => null,
+    };
+    final destaca = acao != _IzAcaoDaLinha.nada;
+    final onde = login
+        ? '${sessao.onde} · ninguém entrou'
+        : (outroTecnico ? '${sessao.onde} · outro técnico atendendo' : sessao.onde);
+    Widget seta(String texto, bool sobre) => IgnorePointer(
+          child: Opacity(
+            opacity: sobre ? 1 : 0,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(texto, style: izTexto(12.6, c.ciano, w: FontWeight.w700)),
+                const SizedBox(width: 3),
+                izIcone('setaDir', 15, c.ciano),
+              ],
+            ),
+          ),
+        );
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
       child: IzSobre(
-        aoTocar: aqui ? null : aoEscolher,
+        aoTocar: aoTocar,
         builder: (sobre) => Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+          constraints: const BoxConstraints(minHeight: 50),
+          padding: const EdgeInsets.fromLTRB(12, 7, 8, 7),
           decoration: BoxDecoration(
-            color: sobre && !aqui ? c.cianoTinta : c.surf,
+            color: sobre && destaca ? c.cianoTinta : c.surf,
             borderRadius: BorderRadius.circular(12),
             border: Border.all(
-                color: sobre && !aqui ? c.ciano.withOpacity(0.45) : c.linha, width: 1),
+                color: sobre && destaca ? c.ciano.withOpacity(0.45) : c.linha, width: 1),
           ),
           child: Row(
             children: [
@@ -1850,30 +2640,57 @@ class _IzLinhaDeSessao extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: izTexto(13.6, c.texto, w: FontWeight.w700, lh: 17.7)),
-                    Text(login ? '${sessao.onde} · ninguém entrou' : sessao.onde,
+                    Text(onde,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: izTexto(12, c.apagado, lh: 15.6)),
                   ],
                 ),
               ),
-              if (aqui)
+              if (selo != null) ...[
+                const SizedBox(width: 8),
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 2),
                   decoration: BoxDecoration(
-                      color: c.okSuave, borderRadius: BorderRadius.circular(999)),
-                  child: Text('Você está aqui', style: izTexto(11, c.ok, w: FontWeight.w700)),
-                )
-              else
-                Opacity(
-                  opacity: sobre ? 1 : 0,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text('Entrar', style: izTexto(12.6, c.ciano, w: FontWeight.w700)),
-                      const SizedBox(width: 3),
-                      izIcone('setaDir', 15, c.ciano),
-                    ],
+                      color: seloAqui ? c.okSuave : c.cianoSuave,
+                      borderRadius: BorderRadius.circular(999)),
+                  child: Text(selo!,
+                      style: izTexto(11, seloAqui ? c.ok : c.ciano, w: FontWeight.w700)),
+                ),
+              ],
+              if (acao == _IzAcaoDaLinha.irParaAba) ...[
+                const SizedBox(width: 8),
+                seta('Ir para a aba', sobre),
+              ],
+              if (acao == _IzAcaoDaLinha.entrar) seta('Entrar', sobre),
+              if (acao == _IzAcaoDaLinha.atender) seta('Atender', sobre),
+              if (acao == _IzAcaoDaLinha.trocarOuNova) ...[
+                const SizedBox(width: 8),
+                IgnorePointer(
+                  ignoring: !sobre,
+                  child: Opacity(
+                    opacity: sobre ? 1 : 0,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        izBotao(c, 'Trocar para cá', aoTocar: aoEntrar, altura: 30),
+                        const SizedBox(width: 6),
+                        Tooltip(
+                          message: novaDesligada
+                              ? 'A Estação já tem $kIzideskMaximoDeAtendimentos atendimentos'
+                              : 'Atender ao mesmo tempo, numa aba nova',
+                          waitDuration: const Duration(milliseconds: 500),
+                          child: izBotao(c, 'Nova aba',
+                              tipo: IzTipoDeBotao.principal,
+                              icone: 'mais',
+                              altura: 30,
+                              aoTocar: novaDesligada ? null : aoNova),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
+              ],
             ],
           ),
         ),

@@ -820,6 +820,31 @@ message PluginFailure {
 message WindowsSessions {
   repeated WindowsSession sessions = 1;
   uint32 current_sid = 2;
+  // IZIDESK: os motores que atendem cada sessão agora (o principal e os postos abertos).
+  repeated IzideskPosto izidesk_postos = 3;
+  // IZIDESK: a Estação atende mais de uma pessoa ao mesmo tempo (uma aba por pessoa).
+  bool izidesk_varios = 4;
+}
+
+// IZIDESK: dois atendimentos na mesma Estação (amostra aprovada atendimentos-v1). O motor que
+// atende uma sessão do Windows: o IZIDESK principal ou um posto, aberto pelo serviço só para
+// aquela sessão. É a resposta a um pedido do Operador e também vai na lista de sessões.
+message IzideskPosto {
+  uint32 sid = 1;
+  // A ID do motor que atende a sessão.
+  string id = 2;
+  // A senha de uso único do posto (vazia no principal e na lista de sessões).
+  string senha = 3;
+  // Por que não abriu ("" = abriu): "limite", "sem-tela", "sessao-acabou", "nao-abriu",
+  // "nao-respondeu", "desligado", "servico".
+  string erro = 4;
+  // 0 = o IZIDESK principal; 1 a 9 = um posto.
+  uint32 posto = 5;
+  // Quantos atendimentos ele tem agora.
+  uint32 conexoes = 6;
+  // Resposta a uma escolha de sessão que esta aba não pode fazer sozinha (a aba vai para ele),
+  // e não a um "Nova aba".
+  bool troca = 7;
 }
 
 // Query messages from peer.
@@ -875,6 +900,10 @@ message Misc {
     // IZIDESK: as sessões do Windows da Estação (os postos do ASTER, o RDP), mandadas de novo a
     // cada mudança: alguém entrou ou saiu. O Operador mostra "Trocar de sessão" e avisa.
     WindowsSessions izidesk_sessions = 60;
+    // IZIDESK: o Operador pede o motor que atende esta sessão do Windows, para atendê-la numa
+    // aba nova ("Nova aba"); a Estação abre um posto se preciso e responde com izidesk_posto.
+    uint32 izidesk_abre_posto = 61;
+    IzideskPosto izidesk_posto = 62;
   }
 }
 

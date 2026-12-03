@@ -423,6 +423,15 @@ pub enum Data {
     CloseVoiceCall(String),
     /// IZIDESK: o técnico começou (true) ou parou (false) de gravar a sessão.
     IzideskGravando(bool),
+    /// IZIDESK, ao serviço (de um IZIDESK da Estação): o motor que atende a sessão `sid`; o
+    /// serviço abre um posto se não houver (amostra aprovada atendimentos-v1).
+    IzideskPosto(u32),
+    /// IZIDESK, a resposta do serviço: (número do posto, senha de uso único, erro). Posto 0 = o
+    /// IZIDESK principal (sem senha: a dele vem da Plataforma).
+    IzideskPostoResposta((u8, String, String)),
+    /// IZIDESK, ao serviço (de um posto): (número do posto, sessão). O posto vai para outra
+    /// sessão ("Trocar para cá" numa aba de posto).
+    IzideskPostoTroca((u8, u32)),
     #[cfg(windows)]
     SyncWinCpuUsage(Option<f64>),
     FileTransferLog((String, String)),
@@ -1558,12 +1567,11 @@ fn user_main_ipc_server_uid() -> ResultType<u32> {
 pub async fn connect(ms_timeout: u64, postfix: &str) -> ResultType<ConnectionTmpl<ConnClient>> {
     #[cfg(windows)]
     if is_windows_main_or_service_ipc(postfix) {
+        // IZIDESK: num posto (outro nome por dentro), o canal do serviço continua sendo o do
+        // IZIDESK principal.
+        let caminho = crate::izidesk_posto::caminho_do_canal(postfix);
         return Ok(ConnectionTmpl::new(
-            timeout(
-                ms_timeout,
-                ipc_windows::connect(&Config::ipc_path(postfix), postfix),
-            )
-            .await??,
+            timeout(ms_timeout, ipc_windows::connect(&caminho, postfix)).await??,
         ));
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]

@@ -316,12 +316,23 @@ impl RendezvousMediator {
                 sleep(1.).await;
             }
         }
-        crate::hbbs_http::sync::start();
+        // IZIDESK: um posto (o segundo atendimento na mesma Estação) só atende a sessão dele: não
+        // fala com a Plataforma, não procura atualização e não escuta a rede local nem o acesso
+        // direto (portas do principal).
+        let posto = crate::izidesk_posto::eh_posto();
+        if !posto {
+            crate::hbbs_http::sync::start();
+        }
         // IZIDESK: o Cliente se enrola na Plataforma a partir do processo que atende as conexões.
         #[cfg(target_os = "windows")]
-        crate::izidesk_plataforma::start();
+        if !posto {
+            crate::izidesk_plataforma::start();
+        }
+        // IZIDESK: o estado deste motor para os outros da Estação (dois atendimentos).
         #[cfg(target_os = "windows")]
-        if crate::platform::is_installed() && crate::is_server() {
+        crate::izidesk_posto::start();
+        #[cfg(target_os = "windows")]
+        if crate::platform::is_installed() && crate::is_server() && !posto {
             crate::updater::start_auto_update();
         }
         check_zombie();
@@ -329,14 +340,16 @@ impl RendezvousMediator {
         if config::option2bool("stop-service", &Config::get_option("stop-service")) {
             crate::test_rendezvous_server();
         }
-        let server_cloned = server.clone();
-        tokio::spawn(async move {
-            direct_server(server_cloned).await;
-        });
+        if !posto {
+            let server_cloned = server.clone();
+            tokio::spawn(async move {
+                direct_server(server_cloned).await;
+            });
+        }
         #[cfg(target_os = "android")]
         let start_lan_listening = true;
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        let start_lan_listening = crate::platform::is_installed();
+        let start_lan_listening = crate::platform::is_installed() && !posto;
         if start_lan_listening {
             std::thread::spawn(move || {
                 allow_err!(super::lan::start_listening());

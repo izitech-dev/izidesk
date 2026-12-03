@@ -2323,11 +2323,21 @@ impl Connection {
         pi: &mut PeerInfo,
         wait_session_id_confirm: &mut bool,
     ) {
+        // IZIDESK: um posto atende só a sessão dele (a aba já sabe quem é): sem a escolha.
+        if crate::izidesk_posto::eh_posto() {
+            return;
+        }
         let sessions = crate::platform::get_available_sessions(true);
+        // IZIDESK: outro técnico que entra enquanto alguém já é atendido também escolhe a pessoa
+        // (a escolhida, se não for esta sessão, ganha um posto). A Transferência de arquivos de
+        // uma aba aberta segue sem a pergunta.
+        let conexoes = raii::AuthedConnID::non_port_forward_conn_count();
+        let pode_perguntar = conexoes == 1
+            || (config::is_incoming_only() && self.file_transfer.is_none() && !self.view_camera);
         if let Some(current_sid) = crate::platform::get_current_process_session_id() {
             if crate::platform::is_installed()
                 && crate::platform::is_share_rdp()
-                && raii::AuthedConnID::non_port_forward_conn_count() == 1
+                && pode_perguntar
                 && sessions.len() > 1
                 && sessions.iter().any(|e| e.sid == current_sid)
                 && get_version_number(&self.lr.version) >= get_version_number("1.2.4")
@@ -2369,11 +2379,28 @@ impl Connection {
             return;
         };
         let sessoes = crate::platform::get_available_sessions(true);
+        // IZIDESK: quem atende cada sessão agora (o principal e os postos), para a lista do
+        // Operador mostrar "Na aba ao lado" e "outro técnico atendendo" (atendimentos-v1).
+        let postos: Vec<IzideskPosto> = crate::izidesk_posto::le_estados()
+            .into_iter()
+            .map(|e| IzideskPosto {
+                sid: e.sid,
+                id: e.id,
+                posto: e.posto as u32,
+                conexoes: e.conexoes,
+                ..Default::default()
+            })
+            .collect();
         let assinatura = format!(
-            "{atual};{}",
+            "{atual};{};{}",
             sessoes
                 .iter()
                 .map(|s| format!("{}={}", s.sid, s.name))
+                .collect::<Vec<_>>()
+                .join(","),
+            postos
+                .iter()
+                .map(|p| format!("{}:{}:{}:{}", p.sid, p.posto, p.id, p.conexoes))
                 .collect::<Vec<_>>()
                 .join(",")
         );
@@ -2395,11 +2422,45 @@ impl Connection {
         misc.set_izidesk_sessions(WindowsSessions {
             sessions: sessoes,
             current_sid: atual,
+            izidesk_postos: postos,
+            izidesk_varios: true,
             ..Default::default()
         });
         let mut msg = Message::new();
         msg.set_misc(misc);
         self.send(msg).await;
+    }
+
+    /// IZIDESK: pede ao serviço o motor que atende a sessão `sid` (um posto, aberto se preciso) e
+    /// manda a resposta ao Operador: a aba nova ("Nova aba") ou a aba que vai para ele (`troca`).
+    /// O pedido pode levar até 30 s (o posto abrindo e se registrando): fora do laço da conexão.
+    #[cfg(windows)]
+    fn izidesk_responde_posto(&self, sid: u32, troca: bool) {
+        let mut inner = self.inner.clone();
+        let conexao = self.inner.id();
+        std::thread::spawn(move || {
+            let posto = crate::izidesk_posto::pede_posto(sid, troca);
+            crate::izidesk_diario::estacao(&format!(
+                "conexão #{conexao}: {}",
+                if posto.erro.is_empty() {
+                    format!(
+                        "a sessão {sid} é do {}; mandou ao Operador",
+                        if posto.posto == 0 {
+                            "IZIDESK principal".to_owned()
+                        } else {
+                            format!("posto {}", posto.posto)
+                        }
+                    )
+                } else {
+                    format!("a sessão {sid} ficou sem IZIDESK ({})", posto.erro)
+                }
+            ));
+            let mut misc = Misc::new();
+            misc.set_izidesk_posto(posto);
+            let mut msg = Message::new();
+            msg.set_misc(misc);
+            inner.send(Arc::new(msg));
+        });
     }
 
     fn on_remote_authorized(&self) {
@@ -4156,13 +4217,39 @@ impl Connection {
                         {
                             let sessions = crate::platform::get_available_sessions(false);
                             let conexoes = raii::AuthedConnID::non_port_forward_conn_count();
-                            if crate::platform::is_installed()
+                            let pode_trocar = crate::platform::is_installed()
                                 && crate::platform::is_share_rdp()
-                                && conexoes == 1
                                 && sessions.len() > 1
                                 && current_process_sid != sid
-                                && sessions.iter().any(|e| e.sid == sid)
+                                && sessions.iter().any(|e| e.sid == sid);
+                            // IZIDESK: dois atendimentos na mesma Estação. A sessão escolhida já
+                            // tem outro IZIDESK (um posto, ou o principal visto de um posto), ou
+                            // este IZIDESK tem outro atendimento que não pode ser levado junto: a
+                            // aba vai para o motor daquela sessão (o serviço abre um posto se
+                            // preciso), e esta conexão fica sem imagem até o Operador trocar.
+                            let de_outro_motor = pode_trocar
+                                && config::is_incoming_only()
+                                && crate::izidesk_posto::le_estados().iter().any(|e| {
+                                    e.sid == sid && e.posto != crate::izidesk_posto::numero()
+                                });
+                            if pode_trocar
+                                && config::is_incoming_only()
+                                && (conexoes > 1 || de_outro_motor)
                             {
+                                crate::izidesk_diario::estacao(&format!(
+                                    "conexão #{}: o Operador escolheu a sessão {}; {}: a aba vai para o IZIDESK dela",
+                                    self.inner.id(),
+                                    sid,
+                                    if de_outro_motor {
+                                        "outro IZIDESK já atende essa sessão"
+                                    } else {
+                                        "há outro atendimento aqui"
+                                    }
+                                ));
+                                self.izidesk_responde_posto(sid, true);
+                                return true;
+                            }
+                            if pode_trocar && conexoes == 1 {
                                 if config::is_incoming_only() {
                                     crate::izidesk_diario::estacao(&format!(
                                         "conexão #{}: o Operador escolheu a sessão {}; pedindo a troca ao serviço",
@@ -4170,9 +4257,16 @@ impl Connection {
                                         sid
                                     ));
                                 }
-                                std::thread::spawn(move || {
-                                    let _ = ipc::connect_to_user_session(Some(sid));
-                                });
+                                if crate::izidesk_posto::eh_posto() {
+                                    // Um posto muda de sessão pelo serviço, com a mesma ID e senha.
+                                    std::thread::spawn(move || {
+                                        crate::izidesk_posto::pede_troca(sid);
+                                    });
+                                } else {
+                                    std::thread::spawn(move || {
+                                        let _ = ipc::connect_to_user_session(Some(sid));
+                                    });
+                                }
                                 return false;
                             }
                             if config::is_incoming_only() {
@@ -4204,6 +4298,21 @@ impl Connection {
                             } else if !self.terminal {
                                 self.try_sub_monitor_services();
                             }
+                        }
+                    }
+                    // IZIDESK: "Nova aba" no Operador: a pessoa desta sessão numa aba nova.
+                    #[cfg(windows)]
+                    Some(misc::Union::IzideskAbrePosto(sid)) => {
+                        if config::is_incoming_only()
+                            && crate::platform::is_installed()
+                            && self.file_transfer.is_none()
+                        {
+                            crate::izidesk_diario::estacao(&format!(
+                                "conexão #{}: o Operador pediu a sessão {} numa aba nova",
+                                self.inner.id(),
+                                sid
+                            ));
+                            self.izidesk_responde_posto(sid, false);
                         }
                     }
                     Some(misc::Union::MessageQuery(mq)) => {
@@ -6579,7 +6688,12 @@ async fn start_ipc(
         stream = Some(s);
     }
     if stream.is_none() {
-        let args = vec!["--cm"];
+        // IZIDESK: a janela do atendimento de um posto fala com o posto (o canal interno dele).
+        let do_posto = crate::izidesk_posto::argumentos();
+        let mut args = vec!["--cm"];
+        for a in &do_posto {
+            args.push(a.as_str());
+        }
         let run_done;
         if crate::platform::is_root() {
             let mut res = Ok(None);

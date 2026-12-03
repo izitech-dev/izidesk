@@ -378,7 +378,14 @@ class FfiModel with ChangeNotifier {
         handleMultipleWindowsSession(evt, sessionId, peerId);
       } else if (name == 'izidesk_sessoes') {
         // IZIDESK Operador: alguém entrou ou saiu do Windows na Estação.
-        izideskAoReceberSessoes(peerId, '${evt['sessoes'] ?? ''}');
+        izideskAoReceberSessoes(peerId, sessionId, '${evt['sessoes'] ?? ''}');
+      } else if (name == 'izidesk_posto') {
+        // IZIDESK Operador: o motor que atende uma sessão (a "Nova aba" ou a troca que virou
+        // um posto; amostra atendimentos-v1).
+        if (parent.target != null) {
+          izideskAoReceberPosto(peerId, sessionId, parent.target!.dialogManager,
+              '${evt['posto'] ?? ''}');
+        }
       } else if (name == 'peer_info') {
         handlePeerInfo(evt, peerId, false);
         _izideskAgendaMiniatura(sessionId);
@@ -1109,10 +1116,12 @@ class FfiModel with ChangeNotifier {
       }
       // IZIDESK Operador: a conexão caiu (troca de sessão, logoff, queda). No lugar do aviso de
       // erro, o cartão da volta, e as tentativas seguem sozinhas.
+      // (A aba de um posto que acabou de abrir já nasce com o cartão: um erro na primeira
+      // conexão também vira tentativa, até a volta desistir.)
       if (izideskOperador &&
           title == 'Connection Error' &&
-          (hasRetry || _izideskQuedaDesde != null)) {
-        _izideskVolta(sessionId, peerId, dialogManager, hasRetry);
+          (hasRetry || _izideskQuedaDesde != null || izideskTemVolta(peerId))) {
+        _izideskVolta(sessionId, peerId, dialogManager, hasRetry || izideskTemVolta(peerId));
         return;
       }
       if (izideskOperador &&

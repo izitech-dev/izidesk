@@ -43,6 +43,9 @@ fn finish_macos_update(result: hbb_common::ResultType<()>) -> Option<CoreMainAct
 /// If it returns [`Some`], the action determines whether to start the UI or report failure.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn core_main() -> Option<CoreMainAction> {
+    // IZIDESK: um posto (`--izidesk-posto N`) troca o nome do motor por dentro antes de qualquer
+    // leitura da configuração (dois atendimentos na mesma Estação).
+    crate::izidesk_posto::prepara_pelos_argumentos();
     if !crate::common::global_init() {
         return None;
     }
@@ -412,11 +415,29 @@ pub fn core_main() -> Option<CoreMainAction> {
             log::info!("start --server with user {}", crate::username());
             #[cfg(windows)]
             if hbb_common::config::is_incoming_only() {
-                crate::izidesk_diario::estacao(&format!(
-                    "IZIDESK aberto nesta sessão; {}; sessões: {}",
-                    crate::platform::windows::izidesk_console_para_o_diario(),
-                    crate::platform::windows::izidesk_sessoes_para_o_diario()
-                ));
+                if crate::izidesk_posto::eh_posto() {
+                    // O posto entra com a senha de uso único que o serviço deixou para ele.
+                    // Sem ela, o posto não abre: a senha antiga dele (de outra abertura) não pode
+                    // continuar valendo.
+                    if !crate::izidesk_posto::aplica_senha() {
+                        crate::izidesk_diario::estacao(&format!(
+                            "posto {} não abriu: faltou a senha do serviço",
+                            crate::izidesk_posto::numero()
+                        ));
+                        return None;
+                    }
+                    crate::izidesk_diario::estacao(&format!(
+                        "posto {} aberto nesta sessão; sessões: {}",
+                        crate::izidesk_posto::numero(),
+                        crate::platform::windows::izidesk_sessoes_para_o_diario()
+                    ));
+                } else {
+                    crate::izidesk_diario::estacao(&format!(
+                        "IZIDESK aberto nesta sessão; {}; sessões: {}",
+                        crate::platform::windows::izidesk_console_para_o_diario(),
+                        crate::platform::windows::izidesk_sessoes_para_o_diario()
+                    ));
+                }
             }
             #[cfg(target_os = "linux")]
             {
