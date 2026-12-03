@@ -16,7 +16,7 @@
 //!
 //! Nunca entra no diário: senha, credencial, Token, endereço IP.
 
-use hbb_common::{chrono::Local, config::Config, log};
+use hbb_common::{chrono::Local, log};
 use std::{
     collections::HashMap,
     io::Write,

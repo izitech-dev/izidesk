@@ -151,9 +151,14 @@ async fn start_whiteboard_() -> ResultType<()> {
     if let Ok(s) = ipc::connect(1000, "_whiteboard").await {
         stream = Some(s);
     } else {
+        // IZIDESK: num posto, o processo do cursor usa o canal interno do posto.
+        let do_posto = crate::izidesk_posto::argumentos();
         #[allow(unused_mut)]
         #[allow(unused_assignments)]
         let mut args = vec!["--whiteboard"];
+        for a in &do_posto {
+            args.push(a.as_str());
+        }
         #[allow(unused_mut)]
         #[cfg(target_os = "linux")]
         let mut user = None;

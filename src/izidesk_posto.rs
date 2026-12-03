@@ -14,7 +14,8 @@
 //! O posto:
 //!  - nasce com uma ID aleatória (a automática do motor sai da placa de rede e seria a mesma do
 //!    principal) e com as opções do principal;
-//!  - recebe do serviço uma senha de uso único, num arquivo da pasta dele, apagado na leitura;
+//!  - recebe do serviço uma senha nova a cada abertura, num arquivo da pasta dele, apagado na
+//!    leitura (o serviço só a entrega ao próprio IZIDESK da Estação, que roda como SYSTEM);
 //!  - não fala com a Plataforma e não troca a senha da Estação;
 //!  - avisa, num arquivo de estado na pasta do principal, a ID, a sessão, quantas conexões tem e
 //!    se já está registrado no servidor do IZIDESK (todos os motores da Estação gravam o seu);
@@ -137,6 +138,10 @@ fn prepara(n: u8, atende: bool) {
     let base = config::APP_NAME.read().unwrap().clone();
     let pasta_base = pasta_de_configuracao();
     let opcoes_do_principal = config::Config2::file();
+    // O resultado da conferência da placa de vídeo do principal (a do posto nunca chega: o
+    // processo que confere fala com o canal do principal). Sem ele, o posto só codifica por
+    // software.
+    let placa_de_video_do_principal = Config::path(format!("{base}_hwcodec.toml"));
     if let Ok(mut nome) = NOME_BASE.write() {
         *nome = Some(base.clone());
     }
@@ -164,6 +169,13 @@ fn prepara(n: u8, atende: bool) {
     if opcoes_do_principal.exists() {
         std::fs::copy(&opcoes_do_principal, config::Config2::file()).ok();
     }
+    if placa_de_video_do_principal.exists() {
+        std::fs::copy(
+            &placa_de_video_do_principal,
+            Config::path(format!("{}_hwcodec.toml", nome_do_posto(&base, n))),
+        )
+        .ok();
+    }
 }
 
 /// Os argumentos que um processo do posto passa adiante (a janela do atendimento, `--cm`).
@@ -174,7 +186,7 @@ pub fn argumentos() -> Vec<String> {
     }
 }
 
-/// Uma senha de uso único para um posto: 16 letras e números.
+/// A senha de uma abertura de posto: 16 letras e números.
 pub fn nova_senha() -> String {
     use hbb_common::rand::{distributions::Alphanumeric, rngs::OsRng, Rng};
     OsRng
@@ -184,7 +196,7 @@ pub fn nova_senha() -> String {
         .collect()
 }
 
-/// No serviço: deixa a senha de uso único na pasta do posto, antes de abri-lo.
+/// No serviço: deixa a senha desta abertura na pasta do posto, antes de abri-lo.
 pub fn grava_senha_para_o_posto(n: u8, senha: &str) -> bool {
     let Some(pasta) = pasta_do_posto(n) else {
         return false;
@@ -195,6 +207,13 @@ pub fn grava_senha_para_o_posto(n: u8, senha: &str) -> bool {
     std::fs::write(pasta.join(ARQUIVO_DA_SENHA), senha).is_ok()
 }
 
+/// No serviço: o posto não abriu ou fechou; a senha não fica no disco.
+pub fn apaga_senha_do_posto(n: u8) {
+    if let Some(pasta) = pasta_do_posto(n) {
+        std::fs::remove_file(pasta.join(ARQUIVO_DA_SENHA)).ok();
+    }
+}
+
 /// No posto: lê a senha deixada pelo serviço (e apaga o arquivo) e a grava no motor.
 pub fn aplica_senha() -> bool {
     let arquivo = Config::path(ARQUIVO_DA_SENHA);
@@ -202,7 +221,9 @@ pub fn aplica_senha() -> bool {
         log::error!("IZIDESK: o posto {} abriu sem a senha do serviço", numero());
         return false;
     };
-    std::fs::remove_file(&arquivo).ok();
+    if let Err(err) = std::fs::remove_file(&arquivo) {
+        log::warn!("IZIDESK: o posto {} não apagou o arquivo da senha: {err}", numero());
+    }
     let senha = senha.trim();
     if senha.is_empty() || !Config::set_permanent_password(senha) {
         log::error!("IZIDESK: o motor recusou a senha do posto {}", numero());

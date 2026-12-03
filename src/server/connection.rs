@@ -2329,11 +2329,16 @@ impl Connection {
         }
         let sessions = crate::platform::get_available_sessions(true);
         // IZIDESK: outro técnico que entra enquanto alguém já é atendido também escolhe a pessoa
-        // (a escolhida, se não for esta sessão, ganha um posto). A Transferência de arquivos de
-        // uma aba aberta segue sem a pergunta.
+        // (a escolhida, se não for esta sessão, ganha um posto). Só com o Operador que entende o
+        // posto (izidesk_postos no login); com o Operador antigo, como antes: só com uma conexão.
+        // A volta da mesma aba e a Transferência de arquivos dela seguem sem a pergunta.
         let conexoes = raii::AuthedConnID::non_port_forward_conn_count();
         let pode_perguntar = conexoes == 1
-            || (config::is_incoming_only() && self.file_transfer.is_none() && !self.view_camera);
+            || (self.lr.izidesk_postos
+                && config::is_incoming_only()
+                && self.file_transfer.is_none()
+                && !self.view_camera
+                && raii::AuthedConnID::izidesk_outras_telas(&self.session_key()) > 0);
         if let Some(current_sid) = crate::platform::get_current_process_session_id() {
             if crate::platform::is_installed()
                 && crate::platform::is_share_rdp()
@@ -2407,16 +2412,25 @@ impl Connection {
         if self.izidesk_sessoes_enviadas.as_deref() == Some(assinatura.as_str()) {
             return;
         }
-        crate::izidesk_diario::estacao(&format!(
-            "conexão #{}: {} {}",
-            self.inner.id(),
-            if self.izidesk_sessoes_enviadas.is_none() {
-                "mandou as sessões ao Operador:"
-            } else {
-                "as sessões mudaram (mandou ao Operador):"
-            },
-            crate::platform::windows::izidesk_sessoes_para_o_diario()
-        ));
+        // O diário registra só quando as sessões mudam; quem atende cada uma (o fim da
+        // assinatura, sem ';') muda a cada conexão que entra ou sai e vai só para o Operador.
+        let sessoes_de = |a: &str| a.rsplit_once(';').map(|(s, _)| s.to_owned());
+        let sessoes_mudaram = self
+            .izidesk_sessoes_enviadas
+            .as_deref()
+            .map_or(true, |antes| sessoes_de(antes) != sessoes_de(&assinatura));
+        if sessoes_mudaram {
+            crate::izidesk_diario::estacao(&format!(
+                "conexão #{}: {} {}",
+                self.inner.id(),
+                if self.izidesk_sessoes_enviadas.is_none() {
+                    "mandou as sessões ao Operador:"
+                } else {
+                    "as sessões mudaram (mandou ao Operador):"
+                },
+                crate::platform::windows::izidesk_sessoes_para_o_diario()
+            ));
+        }
         self.izidesk_sessoes_enviadas = Some(assinatura);
         let mut misc = Misc::new();
         misc.set_izidesk_sessions(WindowsSessions {
@@ -4224,17 +4238,21 @@ impl Connection {
                                 && sessions.iter().any(|e| e.sid == sid);
                             // IZIDESK: dois atendimentos na mesma Estação. A sessão escolhida já
                             // tem outro IZIDESK (um posto, ou o principal visto de um posto), ou
-                            // este IZIDESK tem outro atendimento que não pode ser levado junto: a
-                            // aba vai para o motor daquela sessão (o serviço abre um posto se
-                            // preciso), e esta conexão fica sem imagem até o Operador trocar.
+                            // outro técnico é atendido por este IZIDESK e não pode ser levado
+                            // junto: a aba vai para o motor daquela sessão (o serviço abre um posto
+                            // se preciso), e esta conexão fica sem imagem até o Operador trocar.
+                            // Só com o Operador que entende o posto (izidesk_postos no login).
                             let de_outro_motor = pode_trocar
                                 && config::is_incoming_only()
                                 && crate::izidesk_posto::le_estados().iter().any(|e| {
                                     e.sid == sid && e.posto != crate::izidesk_posto::numero()
                                 });
-                            if pode_trocar
+                            let outras_telas =
+                                raii::AuthedConnID::izidesk_outras_telas(&self.session_key());
+                            if self.lr.izidesk_postos
+                                && pode_trocar
                                 && config::is_incoming_only()
-                                && (conexoes > 1 || de_outro_motor)
+                                && (outras_telas > 0 || de_outro_motor)
                             {
                                 crate::izidesk_diario::estacao(&format!(
                                     "conexão #{}: o Operador escolheu a sessão {}; {}: a aba vai para o IZIDESK dela",
@@ -4249,7 +4267,9 @@ impl Connection {
                                 self.izidesk_responde_posto(sid, true);
                                 return true;
                             }
-                            if pode_trocar && conexoes == 1 {
+                            // (Com o Operador antigo, uma sessão que outro IZIDESK atende não
+                            // troca: seriam dois IZIDESK nela; a imagem fica nesta, como antes.)
+                            if pode_trocar && conexoes == 1 && !de_outro_motor {
                                 if config::is_incoming_only() {
                                     crate::izidesk_diario::estacao(&format!(
                                         "conexão #{}: o Operador escolheu a sessão {}; pedindo a troca ao serviço",
@@ -4303,7 +4323,8 @@ impl Connection {
                     // IZIDESK: "Nova aba" no Operador: a pessoa desta sessão numa aba nova.
                     #[cfg(windows)]
                     Some(misc::Union::IzideskAbrePosto(sid)) => {
-                        if config::is_incoming_only()
+                        if self.lr.izidesk_postos
+                            && config::is_incoming_only()
                             && crate::platform::is_installed()
                             && self.file_transfer.is_none()
                         {
@@ -7264,6 +7285,18 @@ mod raii {
                 .unwrap()
                 .iter()
                 .filter(|c| c.conn_type != AuthConnType::PortForward)
+                .count()
+        }
+
+        /// IZIDESK: conexões de tela de OUTRA sessão do Operador (outro técnico atendendo aqui).
+        /// A volta da mesma aba (a conexão antiga ainda contada até cair) e a Transferência de
+        /// arquivos aberta por ela têm a mesma chave e não contam.
+        pub fn izidesk_outras_telas(key: &SessionKey) -> usize {
+            AUTHED_CONNS
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|c| c.conn_type == AuthConnType::Remote && &c.session_key != key)
                 .count()
         }
 

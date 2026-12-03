@@ -20,7 +20,7 @@ import '../../models/platform_model.dart';
 import '../../models/shortcut_model.dart';
 import '../../common/shared_state.dart';
 import '../../common/izidesk_operador_visual.dart'
-    show IzideskCamadaDaVolta, izideskOperador, izideskMostraConectando;
+    show IzideskCamadaDaVolta, izideskOperador, izideskMostraConectando, izideskTemVolta;
 import '../../utils/image.dart';
 import '../widgets/remote_toolbar.dart';
 import '../widgets/kb_layout_type_chooser.dart';
@@ -206,12 +206,16 @@ class _RemotePageState extends State<RemotePage>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
       // IZIDESK: o Cancelar fecha ESTA sessão (sem a ID, fechava a aba que estivesse na frente).
-      // No Operador, "Conectando à X" no cartão (amostra repaginacao-v1, item 2).
+      // No Operador, "Conectando à X" no cartão (amostra repaginacao-v1, item 2). A aba de um
+      // posto que acabou de abrir já nasce com o cartão "Abrindo o posto de …": sem o segundo
+      // cartão por cima (atendimentos-v1).
       if (izideskOperador) {
-        izideskMostraConectando(_ffi.dialogManager, widget.id, aoCancelar: () {
-          _ffi.dialogManager.dismissAll();
-          closeConnection(id: widget.id);
-        });
+        if (!izideskTemVolta(widget.id)) {
+          izideskMostraConectando(_ffi.dialogManager, widget.id, aoCancelar: () {
+            _ffi.dialogManager.dismissAll();
+            closeConnection(id: widget.id);
+          });
+        }
       } else {
         _ffi.dialogManager.showLoading(translate('Connecting...'),
             onCancel: () => closeConnection(id: widget.id));

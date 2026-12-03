@@ -715,6 +715,7 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
     let mut sessoes_conferidas_em: Option<std::time::Instant> = None;
     // IZIDESK: os postos abertos (dois atendimentos na mesma Estação, amostra atendimentos-v1).
     let mut postos: Vec<IzideskPostoAberto> = vec![];
+    izidesk_fecha_postos_que_sobraram();
     // IZIDESK: o console que caiu numa sessão de posto e já foi para o diário.
     let mut console_no_posto_avisado: Option<u32> = None;
     loop {
@@ -907,17 +908,49 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
                                 }
                             }
                             // IZIDESK: um IZIDESK da Estação pede o motor de uma sessão (dois
-                            // atendimentos na mesma Estação).
+                            // atendimentos na mesma Estação). Só o próprio IZIDESK da Estação,
+                            // que o serviço abre como SYSTEM (o principal e os postos): um
+                            // processo comum da sessão do principal também passa na autorização
+                            // do canal, e não pode receber a senha de um posto.
                             ipc::Data::IzideskPosto(sid) => {
-                                let resposta =
-                                    izidesk_resolve_posto(&mut postos, sid, session_id);
+                                let resposta = if izidesk_par_system(
+                                    &stream,
+                                    expected_active_session_id,
+                                )
+                                .is_some()
+                                {
+                                    izidesk_resolve_posto(&mut postos, sid, session_id)
+                                } else {
+                                    crate::izidesk_diario::servico(&format!(
+                                        "pedido de posto para a sessão {sid}: recusado, não veio do IZIDESK da Estação"
+                                    ));
+                                    (0, String::new(), "servico".to_owned())
+                                };
                                 stream
                                     .send(&ipc::Data::IzideskPostoResposta(resposta))
                                     .await
                                     .ok();
                             }
+                            // Só o próprio posto n pede a troca dele.
                             ipc::Data::IzideskPostoTroca((n, sid)) => {
-                                izidesk_troca_posto(&mut postos, n, sid, session_id);
+                                let par = izidesk_par_system(&stream, expected_active_session_id);
+                                let do_posto = par.is_some()
+                                    && postos.iter().any(|p| {
+                                        p.n == n
+                                            && !p.processo.is_null()
+                                            && Some(unsafe {
+                                                winapi::um::processthreadsapi::GetProcessId(
+                                                    p.processo,
+                                                )
+                                            }) == par
+                                    });
+                                if do_posto {
+                                    izidesk_troca_posto(&mut postos, n, sid, session_id);
+                                } else {
+                                    crate::izidesk_diario::servico(&format!(
+                                        "troca do posto {n} para a sessão {sid}: recusada, não veio do próprio posto"
+                                    ));
+                                }
                             }
                             _ => {}
                         }
@@ -1055,6 +1088,45 @@ struct IzideskPostoAberto {
     sumiu_em: Option<Instant>,
 }
 
+/// O processo do outro lado do canal do serviço, se ele roda como SYSTEM (o IZIDESK da Estação,
+/// que o serviço abre: o principal e os postos).
+fn izidesk_par_system(stream: &ipc::Connection, sessao_esperada: Option<u32>) -> Option<u32> {
+    let (_, pid, _, system) = stream.service_authorization_status_for_session(sessao_esperada);
+    if system == Some(true) {
+        pid
+    } else {
+        None
+    }
+}
+
+/// Na partida do serviço nenhum posto é dele ainda. Um posto que sobrou de uma execução anterior
+/// (o serviço caiu sem passar pelo Stop) ficaria esquecido: poderia ganhar um vizinho na mesma
+/// sessão ou disputar o número com um posto novo. Fecha todos.
+fn izidesk_fecha_postos_que_sobraram() {
+    let nome = format!("{}.exe", crate::get_app_name()).to_lowercase();
+    let mut sys = System::new();
+    sys.refresh_processes();
+    for (_, p) in sys.processes().iter() {
+        if p.name().to_lowercase() != nome
+            || !p
+                .cmd()
+                .iter()
+                .any(|a| a.as_str() == crate::izidesk_posto::ARGUMENTO)
+        {
+            continue;
+        }
+        crate::izidesk_diario::servico(&format!(
+            "um posto que sobrou de antes do serviço reiniciar foi fechado (processo {})",
+            p.pid().as_u32()
+        ));
+        nt_terminate_process(p.pid().as_u32()).ok();
+    }
+    for n in 1..=crate::izidesk_posto::MAXIMO_DE_POSTOS {
+        crate::izidesk_posto::apaga_estado(n);
+        crate::izidesk_posto::apaga_senha_do_posto(n);
+    }
+}
+
 fn izidesk_abre_processo_do_posto(n: u8, sid: u32, senha: &str) -> HANDLE {
     if !crate::izidesk_posto::grava_senha_para_o_posto(n, senha) {
         crate::izidesk_diario::servico(&format!(
@@ -1072,7 +1144,12 @@ fn izidesk_abre_processo_do_posto(n: u8, sid: u32, senha: &str) -> HANDLE {
         crate::izidesk_posto::ARGUMENTO,
         n
     );
-    launch_privileged_process(sid, &cmd).unwrap_or(NULL)
+    let processo = launch_privileged_process(sid, &cmd).unwrap_or(NULL);
+    if processo.is_null() {
+        // Não abriu: a senha não fica no disco.
+        crate::izidesk_posto::apaga_senha_do_posto(n);
+    }
+    processo
 }
 
 fn izidesk_posto_vivo(p: &IzideskPostoAberto) -> bool {
@@ -1087,11 +1164,15 @@ fn izidesk_fecha_posto(p: &mut IzideskPostoAberto) {
     if !p.processo.is_null() {
         unsafe {
             winapi::um::processthreadsapi::TerminateProcess(p.processo, 0);
+            // O fim é assíncrono: espera o processo sair (até 3 s) antes de o mesmo número abrir
+            // de novo, para o estado e o canal interno dele não ficarem com o processo velho.
+            winapi::um::synchapi::WaitForSingleObject(p.processo, 3000);
             CloseHandle(p.processo);
         }
         p.processo = NULL;
     }
     crate::izidesk_posto::apaga_estado(p.n);
+    crate::izidesk_posto::apaga_senha_do_posto(p.n);
 }
 
 /// A cada volta do serviço: tira os postos que fecharam e faz o posto cuja pessoa saiu do
@@ -1169,17 +1250,19 @@ fn izidesk_resolve_posto(
     if sid == principal {
         return (0, String::new(), String::new());
     }
+    // A sessão acabou (a pessoa saiu do Windows): mesmo que o posto dela ainda esteja na espera
+    // da tela de login, ela não é mais atendida ali.
+    if !izidesk_sessoes_reais().contains(&sid) {
+        return erro("sessao-acabou");
+    }
     if let Some(p) = postos
         .iter()
-        .find(|p| p.sid == sid && izidesk_posto_vivo(p))
+        .find(|p| p.sid == sid && p.sumiu_em.is_none() && izidesk_posto_vivo(p))
     {
         return (p.n, p.senha.clone(), String::new());
     }
     if !is_share_rdp() {
         return erro("desligado");
-    }
-    if !izidesk_sessoes_reais().contains(&sid) {
-        return erro("sessao-acabou");
     }
     if !get_available_sessions(false).iter().any(|e| e.sid == sid) {
         return erro("sem-tela");

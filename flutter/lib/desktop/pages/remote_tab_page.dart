@@ -219,25 +219,10 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
       tabController.closeBy(chave);
       return;
     }
-    final nome = izideskNomeDaEstacao(chave);
     // Dois atendimentos na mesma Estação (atendimentos-v1): diz qual cai e qual continua.
-    final estacao = izideskEstacaoDe(chave);
-    final outras = izideskAbasDaEstacao(estacao).where((k) => k != chave).toList();
-    final String texto;
-    if (outras.isEmpty) {
-      texto = 'A tela de $nome fecha, e a Estação deixa de ser controlada.';
-    } else {
-      final pessoa = izideskSessoesDaEstacao.value[chave]?.daqui?.rotulo ?? nome;
-      final outrasPessoas = outras
-          .map((k) => izideskSessoesDaEstacao.value[k]?.daqui?.rotulo ?? '')
-          .where((r) => r.isNotEmpty)
-          .toList();
-      texto = 'A tela de $pessoa fecha, e aquele posto deixa de ser controlado.'
-          '${outrasPessoas.length == 1 ? ' O atendimento de ${outrasPessoas.first} continua na outra aba.' : ' Os outros atendimentos continuam nas outras abas.'}';
-    }
     final confirmou = await izideskPergunta(
       titulo: 'Encerrar o atendimento',
-      texto: texto,
+      texto: izideskTextoDoEncerrar(chave),
       confirmar: 'Encerrar',
     );
     if (!confirmou) return;

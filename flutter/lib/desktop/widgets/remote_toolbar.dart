@@ -3312,8 +3312,7 @@ class _CloseMenu extends StatelessWidget {
         if (izideskOperador) {
           final sim = await izideskPergunta(
             titulo: 'Encerrar o atendimento',
-            texto:
-                'A tela de ${izideskNomeDaEstacao(id)} fecha, e a Estação deixa de ser controlada.',
+            texto: izideskTextoDoEncerrar(id),
             confirmar: 'Encerrar',
           );
           if (!sim) return;

@@ -3878,6 +3878,8 @@ impl LoginConfigHandler {
             os_login,
             hwid,
             avatar,
+            // IZIDESK: este Operador entende o izidesk_posto (dois atendimentos na mesma Estação).
+            izidesk_postos: true,
             ..Default::default()
         };
         if self.skips_saved_password() {

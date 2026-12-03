@@ -86,6 +86,10 @@ message LoginRequest {
   string avatar = 17;
   bytes trusted_device_v2_token = 18;
   bool trusted_device_v2_supported = 19;
+  // IZIDESK: o Operador entende a resposta izidesk_posto (dois atendimentos na mesma Estação).
+  // Sem ele (Operador 2.0.0.23 e anteriores), a Estação faz como antes: lista e troca de sessão
+  // só com uma conexão.
+  bool izidesk_postos = 100;
 }
 
 message Terminal {

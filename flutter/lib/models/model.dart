@@ -1117,11 +1117,15 @@ class FfiModel with ChangeNotifier {
       // IZIDESK Operador: a conexão caiu (troca de sessão, logoff, queda). No lugar do aviso de
       // erro, o cartão da volta, e as tentativas seguem sozinhas.
       // (A aba de um posto que acabou de abrir já nasce com o cartão: um erro na primeira
-      // conexão também vira tentativa, até a volta desistir.)
+      // conexão também vira tentativa, até a volta desistir. Só na aba de um posto, e não quando
+      // a pessoa encerrou; nas outras abas, como antes.)
+      final postoAbrindo = izideskPostoDe.containsKey(peerId) &&
+          izideskTemVolta(peerId) &&
+          text != 'Closed manually by the peer';
       if (izideskOperador &&
           title == 'Connection Error' &&
-          (hasRetry || _izideskQuedaDesde != null || izideskTemVolta(peerId))) {
-        _izideskVolta(sessionId, peerId, dialogManager, hasRetry || izideskTemVolta(peerId));
+          (hasRetry || _izideskQuedaDesde != null || postoAbrindo)) {
+        _izideskVolta(sessionId, peerId, dialogManager, hasRetry || postoAbrindo);
         return;
       }
       if (izideskOperador &&
