@@ -4268,7 +4268,7 @@ impl Connection {
                                 return true;
                             }
                             // (Com o Operador antigo, uma sessão que outro IZIDESK atende não
-                            // troca: seriam dois IZIDESK nela; a imagem fica nesta, como antes.)
+                            // troca: seriam dois IZIDESK nela. Ver logo abaixo.)
                             if pode_trocar && conexoes == 1 && !de_outro_motor {
                                 if config::is_incoming_only() {
                                     crate::izidesk_diario::estacao(&format!(
@@ -4287,6 +4287,19 @@ impl Connection {
                                         let _ = ipc::connect_to_user_session(Some(sid));
                                     });
                                 }
+                                return false;
+                            }
+                            if de_outro_motor && !self.lr.izidesk_postos {
+                                // Operador antigo, sessão que outro IZIDESK atende: não troca
+                                // (seriam dois IZIDESK nela). A conexão cai, como numa troca; o
+                                // Operador volta aqui e, depois de pedir de novo, oferece outra
+                                // sessão. Sem cair, o cartão "Entrando na sessão de …" dele
+                                // ficaria na tela.
+                                crate::izidesk_diario::estacao(&format!(
+                                    "conexão #{}: o Operador (sem a função de postos) escolheu a sessão {}, que outro IZIDESK atende; não troca, a conexão cai",
+                                    self.inner.id(),
+                                    sid
+                                ));
                                 return false;
                             }
                             if config::is_incoming_only() {
@@ -7288,15 +7301,20 @@ mod raii {
                 .count()
         }
 
-        /// IZIDESK: conexões de tela de OUTRA sessão do Operador (outro técnico atendendo aqui).
-        /// A volta da mesma aba (a conexão antiga ainda contada até cair) e a Transferência de
-        /// arquivos aberta por ela têm a mesma chave e não contam.
+        /// IZIDESK: conexões de tela de OUTRO Operador (outro técnico atendendo aqui). Uma conexão
+        /// do mesmo Operador (a mesma ID e o mesmo nome) é sobra desta aba: a volta dela, ou a
+        /// aba fechada e aberta de novo antes de a conexão antiga cair (o Operador tem uma aba
+        /// só por motor). A Transferência de arquivos não é tela.
         pub fn izidesk_outras_telas(key: &SessionKey) -> usize {
             AUTHED_CONNS
                 .lock()
                 .unwrap()
                 .iter()
-                .filter(|c| c.conn_type == AuthConnType::Remote && &c.session_key != key)
+                .filter(|c| {
+                    c.conn_type == AuthConnType::Remote
+                        && (c.session_key.peer_id != key.peer_id
+                            || c.session_key.name != key.name)
+                })
                 .count()
         }
 

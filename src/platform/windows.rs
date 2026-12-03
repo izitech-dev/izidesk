@@ -1247,13 +1247,13 @@ fn izidesk_resolve_posto(
     principal: u32,
 ) -> (u8, String, String) {
     let erro = |e: &str| (0u8, String::new(), e.to_owned());
-    if sid == principal {
-        return (0, String::new(), String::new());
-    }
-    // A sessão acabou (a pessoa saiu do Windows): mesmo que o posto dela ainda esteja na espera
-    // da tela de login, ela não é mais atendida ali.
+    // A sessão acabou (a pessoa saiu do Windows): mesmo que o motor dela (o principal ou um
+    // posto) ainda esteja na espera da tela de login, ela não é mais atendida ali.
     if !izidesk_sessoes_reais().contains(&sid) {
         return erro("sessao-acabou");
+    }
+    if sid == principal {
+        return (0, String::new(), String::new());
     }
     if let Some(p) = postos
         .iter()

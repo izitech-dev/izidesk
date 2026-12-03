@@ -785,6 +785,12 @@ void izideskAoReceberPosto(String motorDaAba, SessionID sessionId,
   final chave = '$kIzideskPrefixoDoPosto$estacao-$sid';
   final pedido = troca ? null : izideskPedidosDePosto.value[chave];
   final pessoa = pedido?.pessoa ?? _izPessoaDaSessao(motorDaAba, sid);
+  // Uma troca vale só se esta aba pediu essa sessão (a escolhida é gravada antes de o pedido
+  // sair). Sem isso, a Estação poderia mandar a aba para um motor que o técnico não pediu.
+  if (troca && _izideskSessaoEscolhida[motorDaAba] != sid) {
+    izideskDiario('$nome: a Estação mandou a aba para a sessão $sid, que ela não pediu; ignorado');
+    return;
+  }
 
   if (erro.isNotEmpty) {
     if (pedido != null) {
