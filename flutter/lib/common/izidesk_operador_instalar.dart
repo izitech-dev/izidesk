@@ -566,6 +566,7 @@ void izideskAoReceberInstalacao(
       // relato; ou a pessoa clicou em Sim depois do Cancelar): a aba passa a esperar a versão
       // instalada do mesmo jeito.
       if (atual == null) _izMuda(motor, nova('instalando'));
+      dialogManager.dismissByTag(_izTagDoErroDoInstalar(sessionId));
       izideskMarcaVoltandoDaInstalacao(motor, sessionId, feito: true);
       return;
     case 'cancelada':
