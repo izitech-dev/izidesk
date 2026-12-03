@@ -979,7 +979,7 @@ class IzideskAbaDoPosto extends StatelessWidget {
 /// para a aba" ou "Atender outra pessoa" (a lista; a escolhida ganha uma aba nova no lugar da
 /// aba "Nova Conexão" [abaQuePediu]). Devolve false quando não há o que perguntar (uma pessoa
 /// só, ou a Estação de versão anterior): o Conectar segue como sempre, indo para a aba aberta.
-bool izideskPerguntaEstacaoAberta(String estacao, String abaQuePediu) {
+bool izideskPerguntaEstacaoAberta(String estacao, String? abaQuePediu) {
   final abas = izideskAbasDaEstacao(estacao);
   if (abas.isEmpty) return false;
   // A lista mais nova entre as abas da Estação, e a conexão de uma delas para pedir o posto.
@@ -1046,9 +1046,9 @@ bool izideskPerguntaEstacaoAberta(String estacao, String abaQuePediu) {
                       const SizedBox(height: 4),
                       Text(
                           restam > 0
-                              ? 'Você está atendendo $quem nesta Estação, e outras $restam '
-                                  '${restam == 1 ? 'pessoa está' : 'pessoas estão'} usando este '
-                                  'computador agora.'
+                              ? 'Você está atendendo $quem nesta Estação, e '
+                                  '${restam == 1 ? 'outra pessoa está' : 'outras $restam pessoas estão'} '
+                                  'usando este computador agora.'
                               : 'Você está atendendo $quem nesta Estação.',
                           style: izTexto(13.4, c.texto2, lh: 19)),
                     ],
