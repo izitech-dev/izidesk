@@ -22,6 +22,7 @@ const APP_PREFIX: &str = "rustdesk";
 #[cfg(windows)]
 const VERIFIED_UPDATE_FILE_PREFIX: &str = "rustdesk-verified-";
 const APPNAME_RUNTIME_ENV_KEY: &str = "RUSTDESK_APPNAME";
+const IZIDESK_PACOTE_ENV_KEY: &str = "IZIDESK_PACOTE";
 #[cfg(windows)]
 const SET_FOREGROUND_WINDOW_ENV_KEY: &str = "SET_FOREGROUND_WINDOW";
 
@@ -248,6 +249,9 @@ fn execute(path: PathBuf, args: Vec<String>, _ui: bool) {
     }
 
     cmd.env(APPNAME_RUNTIME_ENV_KEY, exe_name);
+    // IZIDESK: o caminho inteiro deste pacote. O Operador se atualiza trocando este arquivo
+    // (amostra operador-atualiza-v1); o programa descompactado não sabe de onde veio sem isto.
+    cmd.env(IZIDESK_PACOTE_ENV_KEY, &exe);
     if use_null_stdio() {
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())

@@ -45,7 +45,6 @@ const ESTADO_SEM_PLATAFORMA: &str = "sem-plataforma";
 const ESTADO_ATUALIZAR: &str = "atualizar";
 
 const PLATAFORMA_PADRAO: &str = "https://dashboard.izitech.net.br";
-const VERSAO_PADRAO: &str = "2.0";
 const TAMANHO_DA_SENHA: usize = 32;
 const BATIMENTO_PADRAO: Duration = Duration::from_secs(20);
 const BATIMENTO_MINIMO: u64 = 10;
@@ -94,12 +93,14 @@ fn valor_da_compilacao(valor: Option<&'static str>) -> Option<&'static str> {
     valor.map(str::trim).filter(|v| !v.is_empty())
 }
 
-fn plataforma() -> &'static str {
+pub(crate) fn plataforma() -> &'static str {
     valor_da_compilacao(option_env!("IZIDESK_PLATFORM_URL")).unwrap_or(PLATAFORMA_PADRAO)
 }
 
-fn versao() -> &'static str {
-    valor_da_compilacao(option_env!("IZIDESK_VERSION")).unwrap_or(VERSAO_PADRAO)
+/// A versão completa (2.0.0.N), a mesma das Propriedades do arquivo: é por ela que a Plataforma
+/// sabe se a Estação está em dia e qual versão oferecer.
+fn versao() -> String {
+    crate::izidesk::versao_completa()
 }
 
 fn token() -> Option<&'static str> {
@@ -354,6 +355,8 @@ async fn laco() {
     };
     let impressao = impressao_digital();
     let instalado = modo() == "INSTALLED";
+    // A atualização automática e a faxina do 1.x: só no instalado, rodando como o sistema.
+    crate::izidesk_atualiza::liga(instalado);
 
     let mut estacao: Option<Estacao> = None;
     // A senha em claro, quando este processo a conhece (numa retomada, não conhece: o motor
@@ -478,6 +481,8 @@ async fn laco() {
 
         // A senha vai junto no enrolamento (sempre) e no batimento enquanto não confirmada.
         let enviou_senha = senha.is_some() && (estacao.is_none() || senha_a_enviar);
+        // O relato da atualização (quando há o que contar) vai no batimento.
+        let mut relato_enviado: Option<Value> = None;
         let resposta = match &estacao {
             None => {
                 // O enrolamento precisa da senha em claro: sem ela, troca primeiro.
@@ -500,6 +505,8 @@ async fn laco() {
                 .await
             }
             Some(e) => {
+                // O nome do computador vai em todo batimento (antes, só no enrolamento): o painel
+                // mostra o da máquina embaixo do nome dado na Plataforma, sempre em dia.
                 let mut corpo = json!({
                     "stationId": e.id,
                     "credential": e.credencial,
@@ -507,9 +514,14 @@ async fn laco() {
                     "mode": modo(),
                     "appVersion": versao(),
                     "sessions": sessoes,
+                    "osInfo": dados_do_sistema(),
                 });
                 if enviou_senha {
                     corpo["enginePassword"] = json!(senha.as_deref().unwrap_or_default());
+                }
+                relato_enviado = crate::izidesk_atualiza::relato_para_o_batimento();
+                if let Some(relato) = &relato_enviado {
+                    corpo["atualizacao"] = relato.clone();
                 }
                 enviar("/api/public/izidesk/v2/heartbeat", corpo).await
             }
@@ -558,6 +570,18 @@ async fn laco() {
                 batimento = batimento_pedido(&dados);
                 gravar_estado(ESTADO_OK);
                 proxima_chamada = Instant::now() + batimento;
+                // A oferta de atualização (ou a falta dela) e o relato entregue.
+                if let Some(e) = &estacao {
+                    crate::izidesk_atualiza::depois_do_batimento(
+                        &e.id,
+                        &e.credencial,
+                        &dados,
+                        relato_enviado.as_ref(),
+                    );
+                }
+                if instalado {
+                    crate::izidesk_atualiza::sinal_de_vida();
+                }
             }
             Resposta::Recusado(401) if estacao.is_some() => {
                 // A credencial deixou de valer (a Estação foi revogada ou reenrolada):
@@ -596,6 +620,11 @@ async fn laco() {
                 proxima_chamada = Instant::now() + batimento;
             }
             Resposta::Falhou => {
+                // Sem resposta (rede, Plataforma fora do ar): o programa está vivo assim mesmo. Uma
+                // versão nova não volta só porque a Plataforma estava em manutenção.
+                if instalado {
+                    crate::izidesk_atualiza::sinal_de_vida();
+                }
                 crate::izidesk_diario::conta(
                     "plataforma",
                     "sem-resposta",

@@ -21,7 +21,7 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/server_model.dart';
-import 'package:flutter_hbb/native/izidesk_janela.dart';
+import 'package:flutter_hbb/native/izidesk_janela.dart' show izideskJanelaSolta, izideskBandejaEmUso;
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:provider/provider.dart';
 import 'package:window_manager/window_manager.dart';
@@ -35,6 +35,45 @@ final ValueNotifier<int> izideskCartaoMensagemNova = ValueNotifier<int>(0);
 
 /// Conta as vezes que o técnico começou a gravar: o cartão abre para mostrar o aviso.
 final ValueNotifier<int> izideskCartaoGravacao = ValueNotifier<int>(0);
+
+/// O cartão saiu da frente da bandeja (amostra aprovada bandeja-v1): ninguém o mostra até ele
+/// voltar sozinho. Uma mensagem ou um pedido de voz nesse meio-tempo continua lá quando ele volta.
+bool izideskCartaoFora = false;
+
+/// Onde o cartão foi deixado neste atendimento (amostra bandeja-v1): o canto da janela que fica
+/// preso, escolhido pelo lado da tela em que ela está, para o cartão abrir para o lado que tem
+/// espaço. Sem ela, o canto inferior direito da área de trabalho.
+class _Ancora {
+  final bool direita;
+  final bool baixo;
+  final double x;
+  final double y;
+  const _Ancora(this.direita, this.baixo, this.x, this.y);
+}
+
+_Ancora? _ancora;
+
+/// Depois de arrastar: guarda o canto da janela pelo lado da tela em que ela ficou.
+Future<void> _guardaAncora() async {
+  try {
+    final janela = await window_size.getWindowInfo();
+    final tela = janela.screen;
+    if (tela == null) return;
+    final f = janela.frame;
+    final v = tela.visibleFrame;
+    final direita = f.center.dx >= v.center.dx;
+    final baixo = f.center.dy >= v.center.dy;
+    _ancora = _Ancora(direita, baixo, direita ? f.right : f.left, baixo ? f.bottom : f.top);
+    _diario('cartão: arrastado; preso ao canto ${baixo ? 'de baixo' : 'de cima'}, '
+        '${direita ? 'à direita' : 'à esquerda'}');
+  } catch (_) {}
+}
+
+/// Arrasta a janela do cartão (ou da pílula) e guarda onde ela ficou.
+Future<void> _arrasta() async {
+  await windowManager.startDragging();
+  await _guardaAncora();
+}
 
 const double _kLargura = 340;
 // A janela é transparente e maior que o cartão: esta folga em volta é onde a sombra cai. É
@@ -147,6 +186,8 @@ Future<void> izideskCartaoMostraJanela({bool inicio = false}) async {
     await windowManager.hide();
     return;
   }
+  // Fora da frente da bandeja: volta sozinho quando ela deixa de estar em uso.
+  if (izideskCartaoFora) return;
   await windowManager.setAlwaysOnTop(true);
   await windowManager.setSkipTaskbar(true);
   await windowManager.show(inactive: true);
@@ -173,14 +214,17 @@ Future<void> _posiciona(Size conteudo, double dpr, Size clienteFisico) async {
   final sobraH = math.max(0.0, janela.frame.height - clienteFisico.height);
   final w = (conteudo.width * dpr).ceilToDouble() + sobraW;
   final h = (conteudo.height * dpr).ceilToDouble() + sobraH;
-  // A janela encosta no canto; a distância visível do cartão ao canto é a folga da sombra.
+  // Sem âncora, a janela encosta no canto inferior direito (a distância visível do cartão ao
+  // canto é a folga da sombra). Arrastada, o canto preso fica onde foi deixado, e o cartão
+  // cresce para o outro lado, sem sair da área de trabalho.
+  final vf = tela.visibleFrame;
+  final a = _ancora;
+  var esquerda = a == null ? vf.right - w : (a.direita ? a.x - w : a.x);
+  var topo = a == null ? vf.bottom - h : (a.baixo ? a.y - h : a.y);
+  esquerda = esquerda.clamp(vf.left, math.max(vf.left, vf.right - w)).toDouble();
+  topo = topo.clamp(vf.top, math.max(vf.top, vf.bottom - h)).toDouble();
   await windowManager.setBounds(
-    Rect.fromLTWH(
-      tela.visibleFrame.right - w,
-      tela.visibleFrame.bottom - h,
-      w,
-      h,
-    ),
+    Rect.fromLTWH(esquerda, topo, w, h),
     ignoreDevicePixelRatio: true,
   );
 }
@@ -215,6 +259,12 @@ class _IzideskCartaoDeSuporteState extends State<IzideskCartaoDeSuporte>
   bool _tinhaAtendimento = false;
   final Map<int, DateTime> _inicio = {};
 
+  // Amostra aprovada bandeja-v1: o cartão sai da frente enquanto a barra de tarefas ou a bandeja
+  // está em uso e volta 2 segundos depois que ela deixa de estar.
+  Timer? _olhaBandeja;
+  Timer? _volta;
+  double _opacidade = 1;
+
   @override
   void initState() {
     super.initState();
@@ -227,12 +277,50 @@ class _IzideskCartaoDeSuporteState extends State<IzideskCartaoDeSuporte>
     });
     izideskCartaoMensagemNova.addListener(_mensagemNova);
     izideskCartaoGravacao.addListener(_gravacaoComecou);
+    if (!izideskVitrine) {
+      _olhaBandeja =
+          Timer.periodic(const Duration(milliseconds: 200), (_) => _confereBandeja());
+    }
+  }
+
+  void _confereBandeja() {
+    if (!mounted || _atendimentos(gFFI.serverModel).isEmpty) return;
+    if (izideskBandejaEmUso()) {
+      _volta?.cancel();
+      _volta = null;
+      if (!izideskCartaoFora) _saiDaFrente();
+    } else if (izideskCartaoFora && _volta == null) {
+      _volta = Timer(const Duration(seconds: 2), () {
+        _volta = null;
+        if (!izideskBandejaEmUso()) _voltaParaAFrente();
+      });
+    }
+  }
+
+  /// Esmaece em 150 ms e esconde a janela (escondida, ela não segura clique nenhum).
+  Future<void> _saiDaFrente() async {
+    izideskCartaoFora = true;
+    _diario('cartão: saiu da frente (barra de tarefas ou bandeja em uso)');
+    if (mounted) setState(() => _opacidade = 0);
+    await Future.delayed(const Duration(milliseconds: 150));
+    if (izideskCartaoFora) await windowManager.hide();
+  }
+
+  Future<void> _voltaParaAFrente() async {
+    izideskCartaoFora = false;
+    if (!mounted || _atendimentos(gFFI.serverModel).isEmpty) return;
+    _diario('cartão: voltou para a frente');
+    await windowManager.setAlwaysOnTop(true);
+    await windowManager.show(inactive: true);
+    if (mounted) setState(() => _opacidade = 1);
   }
 
   @override
   void dispose() {
     izideskCartaoMensagemNova.removeListener(_mensagemNova);
     izideskCartaoGravacao.removeListener(_gravacaoComecou);
+    _olhaBandeja?.cancel();
+    _volta?.cancel();
     _recolhe?.cancel();
     _relogio?.cancel();
     _pulso.dispose();
@@ -345,10 +433,12 @@ class _IzideskCartaoDeSuporteState extends State<IzideskCartaoDeSuporte>
         return const SizedBox.shrink();
       }
       if (!_tinhaAtendimento) {
-        // Um atendimento começou: o cartão abre e recolhe sozinho em 10 segundos.
+        // Um atendimento começou: o cartão abre no canto de sempre e recolhe sozinho em 10
+        // segundos (o lugar para onde foi arrastado no atendimento anterior não vale mais).
         _tinhaAtendimento = true;
         _aberto = true;
         _abertoPelaPessoa = false;
+        _ancora = null;
         _agendaRecolher();
       }
       final chamando = lista.where((c) => c.incomingVoiceCall).toList();
@@ -368,7 +458,14 @@ class _IzideskCartaoDeSuporteState extends State<IzideskCartaoDeSuporte>
           minHeight: 0,
           maxWidth: double.infinity,
           maxHeight: double.infinity,
-          child: KeyedSubtree(key: _medida, child: conteudo),
+          child: KeyedSubtree(
+            key: _medida,
+            child: AnimatedOpacity(
+              opacity: _opacidade,
+              duration: const Duration(milliseconds: 150),
+              child: conteudo,
+            ),
+          ),
         ),
       );
     });
@@ -481,6 +578,14 @@ class _IzideskCartaoDeSuporteState extends State<IzideskCartaoDeSuporte>
 
   Widget _pilula(Client cliente) {
     final gravando = _atendimentos(gFFI.serverModel).any((c) => c.izideskGravando);
+    // Amostra bandeja-v1: a pílula se arrasta (um clique sem arrastar abre o cartão, como antes).
+    return GestureDetector(
+      onPanStart: (_) => _arrasta(),
+      child: _pilulaTocavel(cliente, gravando),
+    );
+  }
+
+  Widget _pilulaTocavel(Client cliente, bool gravando) {
     return _Toque(
       aoTocar: _abrePelaPessoa,
       builder: (sobre) => Container(
@@ -615,7 +720,7 @@ class _IzideskCartaoDeSuporteState extends State<IzideskCartaoDeSuporte>
           Expanded(
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onPanStart: (_) => windowManager.startDragging(),
+              onPanStart: (_) => _arrasta(),
               child: Row(
                 children: [
                   Image.asset('assets/izidesk_symbol.webp',

@@ -112,6 +112,25 @@ pub fn reparar_servico() {
     });
 }
 
+/// A versão completa deste programa, a mesma das Propriedades do arquivo: 2.0.0.N, com o número
+/// da compilação no fim (o `build.rs` do pacote e o `Runner.rc` montam o mesmo número). É a que
+/// vai para a Plataforma no batimento e decide a atualização automática. Compilado sem número
+/// (só na máquina de quem programa), fica a versão exibida ("2.0"), que a Plataforma trata como
+/// "sem número".
+pub fn versao_completa() -> String {
+    let n = compilacao();
+    if n == 0 {
+        return versao_exibida().to_owned();
+    }
+    let mut partes = versao_exibida()
+        .split('.')
+        .map(|p| p.trim().parse::<u64>().unwrap_or(0));
+    let maior = partes.next().unwrap_or(2);
+    let menor = partes.next().unwrap_or(0);
+    let correcao = partes.next().unwrap_or(0);
+    format!("{maior}.{menor}.{correcao}.{n}")
+}
+
 /// A versão do IZIDESK que as pessoas veem: nas Propriedades do arquivo e no Painel de Controle.
 /// O motor tem a versão dele (`crate::VERSION`), que os dois programas usam para saber o que o
 /// outro lado suporta. Essa não muda, e por isso não é ela que vai para a tela.

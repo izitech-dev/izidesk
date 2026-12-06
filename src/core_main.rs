@@ -332,6 +332,17 @@ pub fn core_main() -> Option<CoreMainAction> {
                     .show()
                     .ok();
                 return None;
+            } else if args[0] == "--izidesk-aplica" {
+                // IZIDESK (Fase 3): a versão nova, rodada pelo vigia como o sistema, se instala
+                // por cima da atual. É a troca do --update, sem o aviso na tela da pessoa.
+                if config::is_disable_installation() {
+                    std::process::exit(1);
+                }
+                std::process::exit(crate::izidesk_atualiza::aplica());
+            } else if args[0] == "--izidesk-vigia" {
+                // IZIDESK (Fase 3): a versão anterior, copiada com outro nome, numa tarefa do
+                // sistema: espera o sinal de vida da versão nova e, sem ele, volta a anterior.
+                std::process::exit(crate::izidesk_atualiza::vigia());
             } else if args[0] == "--izidesk-instala-pelo-suporte" {
                 // IZIDESK (amostra teste7-v1): rodando com a conta do administrador que o técnico
                 // informou; instala importando a configuração do usuário do portátil.

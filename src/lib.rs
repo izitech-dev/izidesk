@@ -29,6 +29,9 @@ pub mod izidesk;
 /// IZIDESK: a ligação do Cliente com a Plataforma (senha por aparelho, enrolamento, batimento).
 #[cfg(windows)]
 pub mod izidesk_plataforma;
+/// IZIDESK: a atualização automática da Estação, o vigia e a faxina do 1.x (Fase 3).
+#[cfg(windows)]
+pub mod izidesk_atualiza;
 /// IZIDESK Operador: o acesso de uma Estação, pedido à Plataforma.
 #[cfg(windows)]
 pub mod izidesk_operador;

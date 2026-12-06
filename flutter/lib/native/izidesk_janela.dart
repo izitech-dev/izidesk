@@ -141,3 +141,110 @@ String izideskJanelaSolta(String classe) {
 }
 
 String _hex(int v) => '0x${(v & 0xFFFFFFFF).toRadixString(16).toUpperCase()}';
+
+// ---------------------------------------------------------------- a bandeja em uso
+//
+// Amostra aprovada bandeja-v1 (06/12/2026): o cartão sai da frente enquanto a barra de tarefas
+// ou o que abre dela está em uso: os ícones ocultos, a rede, o volume, o relógio, a central de
+// ações e o menu de um ícone. Vale para o mouse do técnico e para o da pessoa.
+
+typedef _CursorN = Int32 Function(Pointer<_Ponto>);
+typedef _CursorD = int Function(Pointer<_Ponto>);
+typedef _NoPontoN = IntPtr Function(Int64);
+typedef _NoPontoD = int Function(int);
+typedef _AncestralN = IntPtr Function(IntPtr, Uint32);
+typedef _AncestralD = int Function(int, int);
+typedef _ClasseN = Int32 Function(IntPtr, Pointer<Utf16>, Int32);
+typedef _ClasseD = int Function(int, Pointer<Utf16>, int);
+typedef _FrenteN = IntPtr Function();
+typedef _FrenteD = int Function();
+typedef _VisivelN = Int32 Function(IntPtr);
+typedef _VisivelD = int Function(int);
+
+final class _Ponto extends Struct {
+  @Int32()
+  external int x;
+  @Int32()
+  external int y;
+}
+
+const int _kRaiz = 2; // GA_ROOT
+
+/// A barra de tarefas (a principal e a de outro monitor) e os painéis que abrem dela.
+const Set<String> _kBarraDeTarefas = {
+  'Shell_TrayWnd',
+  'Shell_SecondaryTrayWnd',
+  'NotifyIconOverflowWindow', // ícones ocultos (Windows 10)
+  'TopLevelWindowForOverflowXamlIsland', // ícones ocultos (Windows 11)
+};
+
+/// O que fica na frente quando um painel da bandeja está aberto: os de cima, mais rede, volume,
+/// relógio e central de ações (Windows 10 e 11), as miniaturas da barra e os menus.
+const Set<String> _kPaineisDaBandeja = {
+  ..._kBarraDeTarefas,
+  'Windows.UI.Core.CoreWindow',
+  'ControlCenterWindow',
+  'Xaml_WindowedPopupClass',
+  'TaskListThumbnailWnd',
+  '#32768',
+};
+
+_IzideskBandeja? _bandeja;
+
+class _IzideskBandeja {
+  final _CursorD cursor;
+  final _NoPontoD noPonto;
+  final _AncestralD ancestral;
+  final _ClasseD classe;
+  final _FrenteD frente;
+  final _VisivelD visivel;
+  final _ProcuraD procura;
+  _IzideskBandeja(DynamicLibrary u)
+      : cursor = u.lookupFunction<_CursorN, _CursorD>('GetCursorPos'),
+        noPonto = u.lookupFunction<_NoPontoN, _NoPontoD>('WindowFromPoint'),
+        ancestral = u.lookupFunction<_AncestralN, _AncestralD>('GetAncestor'),
+        classe = u.lookupFunction<_ClasseN, _ClasseD>('GetClassNameW'),
+        frente = u.lookupFunction<_FrenteN, _FrenteD>('GetForegroundWindow'),
+        visivel = u.lookupFunction<_VisivelN, _VisivelD>('IsWindowVisible'),
+        procura = u.lookupFunction<_ProcuraN, _ProcuraD>('FindWindowExW');
+}
+
+String _classeDe(_IzideskBandeja b, int janela, Pointer<Utf16> buf) {
+  if (janela == 0) return '';
+  final n = b.classe(janela, buf, 128);
+  return n > 0 ? buf.toDartString(length: n) : '';
+}
+
+/// A barra de tarefas ou um painel/menu da bandeja está em uso agora: o mouse está sobre a barra
+/// (ou sobre os ícones ocultos), um painel dela está na frente, ou há um menu aberto.
+bool izideskBandejaEmUso() {
+  if (!Platform.isWindows) return false;
+  try {
+    final b = _bandeja ??= _IzideskBandeja(DynamicLibrary.open('user32.dll'));
+    final ponto = calloc<_Ponto>();
+    final buf = calloc<Uint16>(130).cast<Utf16>();
+    try {
+      if (b.cursor(ponto) != 0) {
+        // WindowFromPoint recebe o POINT por valor: no x64, os 8 bytes vão num registrador.
+        final empacotado = (ponto.ref.y << 32) | (ponto.ref.x & 0xFFFFFFFF);
+        final sob = b.noPonto(empacotado);
+        final raiz = sob == 0 ? 0 : b.ancestral(sob, _kRaiz);
+        if (_kBarraDeTarefas.contains(_classeDe(b, raiz, buf))) return true;
+      }
+      if (_kPaineisDaBandeja.contains(_classeDe(b, b.frente(), buf))) return true;
+      final menu = '#32768'.toNativeUtf16(allocator: calloc);
+      try {
+        final aberto = b.procura(0, 0, menu, nullptr);
+        if (aberto != 0 && b.visivel(aberto) != 0) return true;
+      } finally {
+        calloc.free(menu);
+      }
+      return false;
+    } finally {
+      calloc.free(ponto);
+      calloc.free(buf);
+    }
+  } catch (_) {
+    return false;
+  }
+}

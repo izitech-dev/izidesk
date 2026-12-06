@@ -2842,6 +2842,24 @@ pub fn main_get_common(key: String) -> String {
             if let Some(ids) = key.strip_prefix("izidesk-operador-situacao:") {
                 return crate::izidesk_operador::situacao(ids);
             }
+            // IZIDESK Operador: a atualização com um clique (amostra operador-atualiza-v1).
+            if config::is_outgoing_only() {
+                if key == "izidesk-operador-versao" {
+                    return crate::izidesk_operador::versao_nova();
+                }
+                if key == "izidesk-operador-atualiza" {
+                    return crate::izidesk_operador::comeca_atualizacao();
+                }
+                if key == "izidesk-operador-atualizacao" {
+                    return crate::izidesk_operador::situacao_da_atualizacao();
+                }
+                if key == "izidesk-operador-reabre" {
+                    return crate::izidesk_operador::reabre();
+                }
+                if key == "izidesk-operador-atualizado" {
+                    return crate::izidesk_operador::acabou_de_atualizar();
+                }
+            }
             // IZIDESK Operador, dois atendimentos na mesma Estação (amostra atendimentos-v1):
             // "sessão do motor|sid": pede a pessoa daquela sessão numa aba nova.
             if let Some(pedido) = key.strip_prefix("izidesk-abre-posto:") {
