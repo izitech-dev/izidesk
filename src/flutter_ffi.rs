@@ -2851,8 +2851,13 @@ pub fn main_get_common(key: String) -> String {
                 if key == "izidesk-operador-versao" {
                     return crate::izidesk_operador::versao_nova();
                 }
-                if key == "izidesk-operador-atualiza" {
-                    return crate::izidesk_operador::comeca_atualizacao();
+                // A janela manda a versão que mostrou: só ela é baixada.
+                if let Some(versao) = key.strip_prefix("izidesk-operador-atualiza:") {
+                    return crate::izidesk_operador::comeca_atualizacao(versao);
+                }
+                // As sessões abertas no programa inteiro (todas as janelas), para o aviso.
+                if key == "izidesk-operador-sessoes" {
+                    return crate::izidesk_operador::sessoes_abertas();
                 }
                 if key == "izidesk-operador-atualizacao" {
                     return crate::izidesk_operador::situacao_da_atualizacao();

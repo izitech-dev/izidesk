@@ -325,6 +325,21 @@ fn main() -> Result<(), String> {
         }
         i += 1;
     }
+    // IZIDESK (amostra operador-atualiza-v1): o Operador que acabou de se atualizar abre esta
+    // versão com "--izidesk-espera <pid>" e fecha. A pasta descompactada é a mesma: espera ele
+    // fechar (até 60 s) antes de descompactar. Passou do prazo, não abre nada (ele ainda estaria
+    // usando os arquivos). O argumento não vai adiante.
+    #[cfg(windows)]
+    if args.first().map_or(false, |a| a == "--izidesk-espera") {
+        let pid = args.get(1).and_then(|p| p.trim().parse::<u32>().ok());
+        let fim = args.len().min(2);
+        args.drain(..fim);
+        if let Some(pid) = pid {
+            if !win::espera_o_processo(pid, std::time::Duration::from_secs(60)) {
+                return Ok(());
+            }
+        }
+    }
     let click_setup = args.is_empty() && arg_exe.to_lowercase().ends_with("install.exe");
     #[cfg(windows)]
     let quick_support = args.is_empty() && win::is_quick_support_exe(&arg_exe);
@@ -390,6 +405,35 @@ mod win {
             )
         }
         .map_err(std::io::Error::other)
+    }
+
+    /// IZIDESK: espera o processo [pid] fechar, até [prazo]. Devolve false se ele seguir vivo.
+    /// Pergunta ao `tasklist` (pelo caminho inteiro) com a saída em CSV: o número aparece entre
+    /// aspas enquanto o processo existe, em qualquer idioma do Windows.
+    pub(super) fn espera_o_processo(pid: u32, prazo: std::time::Duration) -> bool {
+        let raiz = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_owned());
+        let tasklist = Path::new(&raiz).join("System32").join("tasklist.exe");
+        let procura = format!("\"{pid}\"");
+        let inicio = std::time::Instant::now();
+        loop {
+            let vivo = Command::new(&tasklist)
+                .arg("/FI")
+                .arg(format!("PID eq {pid}"))
+                .arg("/NH")
+                .arg("/FO")
+                .arg("CSV")
+                .creation_flags(winapi::um::winbase::CREATE_NO_WINDOW)
+                .output()
+                .map(|s| String::from_utf8_lossy(&s.stdout).contains(&procura))
+                .unwrap_or(false);
+            if !vivo {
+                return true;
+            }
+            if inicio.elapsed() > prazo {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
     }
 
     pub(super) fn copy_runtime_broker(dir: &Path) {

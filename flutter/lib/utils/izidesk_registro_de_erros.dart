@@ -4,6 +4,7 @@
 // erro vai para um arquivo, ao lado dos registros do motor:
 //
 //   %APPDATA%\<nome do programa>\Registros\Janela\erros-da-tela.log
+//   %APPDATA%\<nome do programa>\Registros\Cartão\erros-da-tela.log   (o cartão do atendimento)
 //
 // (até a 2.0.0.27, em "log"; a pasta de registros mudou em 06/12/2026, a pedido do dono)
 //
@@ -30,10 +31,15 @@ void izideskRegistraErrosDaTela(List<String> args) {
     final exe = Platform.resolvedExecutable.split(RegExp(r'[\\/]')).last;
     final nome = exe.toLowerCase().endsWith('.exe') ? exe.substring(0, exe.length - 4) : exe;
     if (nome.isEmpty) return;
-    _arquivo = File('$appData\\$nome\\Registros\\Janela\\erros-da-tela.log');
-    _janela = args.length > 1 && args.first == 'multi_window'
-        ? 'janela ${args[1]}'
-        : 'janela principal';
+    // O cartão "Suporte conectado" é outro processo (`--cm`): grava na pasta dele, como o motor.
+    final cartao = args.isNotEmpty && args.first == '--cm';
+    final parte = cartao ? 'Cartão' : 'Janela';
+    _arquivo = File('$appData\\$nome\\Registros\\$parte\\erros-da-tela.log');
+    _janela = cartao
+        ? 'cartão do atendimento'
+        : args.length > 1 && args.first == 'multi_window'
+            ? 'janela ${args[1]}'
+            : 'janela principal';
   } catch (_) {
     return;
   }

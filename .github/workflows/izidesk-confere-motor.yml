@@ -1,9 +1,10 @@
-name: Conferir o motor do IZIDESK (Rust)
+name: Conferir o motor e a tela do IZIDESK (Rust e Dart)
 
-# Conferência do motor antes da compilação longa: roda o "cargo check" com o mesmo Rust, o mesmo
-# LLVM, as mesmas dependências e as mesmas opções da compilação de verdade (flutter, hwcodec,
-# vram). O compilador confere o código inteiro, mas não gera o IZIDESK.exe. Este workflow tem
-# contador próprio: não gasta o número de versão da compilação (2.0.0.N). Disparo manual.
+# Conferência antes da compilação longa: roda o "cargo check" com o mesmo Rust, o mesmo LLVM, as
+# mesmas dependências e as mesmas opções da compilação de verdade (flutter, hwcodec, vram), e o
+# analisador do Dart com o mesmo Flutter (desde 06/12/2026). Confere o código inteiro, mas não gera
+# o IZIDESK.exe. Este workflow tem contador próprio: não gasta o número de versão da compilação
+# (2.0.0.N). Disparo manual.
 
 on:
   workflow_dispatch:
@@ -100,6 +101,16 @@ jobs:
           set -o pipefail
           cargo check --locked --features hwcodec,vram,flutter --lib --release --message-format=short 2>&1 | tee conferencia-do-motor.log
 
+      # O empacotador (o .exe que a pessoa baixa) é outro programa: também se confere. Os dois
+      # arquivos que a compilação gera antes dele (o programa comprimido e os dados) entram vazios.
+      - name: Conferir o empacotador
+        shell: bash
+        run: |
+          set -o pipefail
+          [ -f libs/portable/data.bin ] || : > libs/portable/data.bin
+          [ -f libs/portable/app_metadata.toml ] || : > libs/portable/app_metadata.toml
+          cargo check --locked --release -p rustdesk-portable-packer --message-format=short 2>&1 | tee -a conferencia-do-motor.log
+
       - name: Resumo dos erros e avisos
         if: always()
         shell: bash
@@ -107,8 +118,8 @@ jobs:
           echo "Erros:"
           grep -E "(^|: )error(\[E[0-9]+\])?:" conferencia-do-motor.log || echo "  nenhum"
           echo
-          echo "Avisos nos arquivos do motor (src/):"
-          grep -E "^src[\\/].*: warning" conferencia-do-motor.log || echo "  nenhum"
+          echo "Avisos nos arquivos do motor (src/) e do empacotador (libs/portable/):"
+          grep -E "^(src|libs[\\/]portable)[\\/].*: warning" conferencia-do-motor.log || echo "  nenhum"
 
       - name: Guardar o registro da conferência
         if: always()
@@ -116,4 +127,63 @@ jobs:
         with:
           name: conferencia-do-motor-${{ env.IZIDESK_EDITION }}
           path: ./conferencia-do-motor.log
+          if-no-files-found: warn
+
+  # A tela (Dart) não passa pelo "cargo check": um erro nela só aparecia na compilação longa.
+  # Aqui o analisador do Dart confere a pasta lib inteira com o mesmo Flutter da compilação e a
+  # ponte gerada. Só erro reprova; aviso e sugestão ficam no registro.
+  conferir-dart:
+    name: Conferir a tela (Dart)
+    needs: [generate-bridge]
+    runs-on: ubuntu-22.04
+    env:
+      FLUTTER_VERSION: "3.24.5"
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          submodules: recursive
+
+      - name: Aplicar a marca IZIDESK
+        shell: bash
+        run: bash scripts/apply-branding.sh .
+
+      - name: Restore bridge files
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: bridge-artifact
+          path: ./
+
+      - name: Install flutter
+        uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225 # v2.12.0
+        with:
+          channel: "stable"
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+
+      - name: Get Flutter packages (lockfile enforced)
+        working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+
+      - name: Conferir a tela
+        working-directory: flutter
+        shell: bash
+        run: |
+          set +e
+          flutter analyze --no-fatal-infos --no-fatal-warnings --no-pub lib > ../conferencia-da-tela.log 2>&1
+          cd ..
+          echo "Erros:"
+          if grep -E "^\s*error " conferencia-da-tela.log; then
+            exit 1
+          fi
+          echo "  nenhum"
+          echo
+          echo "Avisos nos arquivos do IZIDESK:"
+          grep -E "^\s*warning .*izidesk" conferencia-da-tela.log || echo "  nenhum"
+
+      - name: Guardar o registro da conferência da tela
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: conferencia-da-tela-${{ env.IZIDESK_EDITION }}
+          path: ./conferencia-da-tela.log
           if-no-files-found: warn

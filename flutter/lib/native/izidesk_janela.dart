@@ -147,6 +147,13 @@ String _hex(int v) => '0x${(v & 0xFFFFFFFF).toRadixString(16).toUpperCase()}';
 // Amostra aprovada bandeja-v1 (06/12/2026): o cartão sai da frente enquanto a barra de tarefas
 // ou o que abre dela está em uso: os ícones ocultos, a rede, o volume, o relógio, a central de
 // ações e o menu de um ícone. Vale para o mouse do técnico e para o da pessoa.
+//
+// A barra de tarefas em si só conta com o mouse em cima dela: depois de um clique ela fica "na
+// frente" e continua assim até outra janela ser ativada (sem isso, o cartão ficaria fora sem
+// prazo). Os painéis contam quando estão na frente: os do Windows pela classe; os de programas
+// (OneDrive, Dropbox, Teams) por serem pequenos, sem barra de título e encostados na barra; os
+// menus da barra do Windows 11 pelo dono (a barra). Um menu clássico só conta se estiver encostado
+// na barra ou em cima do cartão (o menu de outro programa no meio da tela não esconde o cartão).
 
 typedef _CursorN = Int32 Function(Pointer<_Ponto>);
 typedef _CursorD = int Function(Pointer<_Ponto>);
@@ -160,6 +167,12 @@ typedef _FrenteN = IntPtr Function();
 typedef _FrenteD = int Function();
 typedef _VisivelN = Int32 Function(IntPtr);
 typedef _VisivelD = int Function(int);
+typedef _RetanguloN = Int32 Function(IntPtr, Pointer<_Retangulo>);
+typedef _RetanguloD = int Function(int, Pointer<_Retangulo>);
+typedef _TeclaN = Int16 Function(Int32);
+typedef _TeclaD = int Function(int);
+typedef _MetricaN = Int32 Function(Int32);
+typedef _MetricaD = int Function(int);
 
 final class _Ponto extends Struct {
   @Int32()
@@ -168,25 +181,42 @@ final class _Ponto extends Struct {
   external int y;
 }
 
-const int _kRaiz = 2; // GA_ROOT
+final class _Retangulo extends Struct {
+  @Int32()
+  external int esquerda;
+  @Int32()
+  external int cima;
+  @Int32()
+  external int direita;
+  @Int32()
+  external int baixo;
+}
 
-/// A barra de tarefas (a principal e a de outro monitor) e os painéis que abrem dela.
-const Set<String> _kBarraDeTarefas = {
-  'Shell_TrayWnd',
-  'Shell_SecondaryTrayWnd',
-  'NotifyIconOverflowWindow', // ícones ocultos (Windows 10)
-  'TopLevelWindowForOverflowXamlIsland', // ícones ocultos (Windows 11)
+const int _kRaiz = 2; // GA_ROOT
+const int _kDonoRaiz = 3; // GA_ROOTOWNER
+const int _kBarraDeTitulo = 0x00C00000; // WS_CAPTION
+const int _kFolga = 8; // pixels: "encostado" na barra
+
+/// A barra de tarefas (a principal e a de outro monitor).
+const Set<String> _kBarraDeTarefas = {'Shell_TrayWnd', 'Shell_SecondaryTrayWnd'};
+
+/// Com o mouse em cima: a barra, os ícones ocultos (Windows 10 e 11) e as miniaturas.
+const Set<String> _kSobOCursor = {
+  ..._kBarraDeTarefas,
+  'NotifyIconOverflowWindow',
+  'TopLevelWindowForOverflowXamlIsland',
+  'TaskListThumbnailWnd',
 };
 
-/// O que fica na frente quando um painel da bandeja está aberto: os de cima, mais rede, volume,
-/// relógio e central de ações (Windows 10 e 11), as miniaturas da barra e os menus.
-const Set<String> _kPaineisDaBandeja = {
-  ..._kBarraDeTarefas,
+/// Na frente: os ícones ocultos, rede, volume, relógio e central de ações (Windows 10 e 11), os
+/// menus XAML e as miniaturas da barra.
+const Set<String> _kPaineisNaFrente = {
+  'NotifyIconOverflowWindow',
+  'TopLevelWindowForOverflowXamlIsland',
   'Windows.UI.Core.CoreWindow',
   'ControlCenterWindow',
   'Xaml_WindowedPopupClass',
   'TaskListThumbnailWnd',
-  '#32768',
 };
 
 _IzideskBandeja? _bandeja;
@@ -198,7 +228,20 @@ class _IzideskBandeja {
   final _ClasseD classe;
   final _FrenteD frente;
   final _VisivelD visivel;
+  final _VisivelD maximizada;
   final _ProcuraD procura;
+  final _RetanguloD retangulo;
+  final _LeEstiloD estilo;
+  final _TeclaD tecla;
+  final _MetricaD metrica;
+  // Os nomes de classe procurados, criados uma vez (o programa vive enquanto o cartão vive).
+  final Pointer<Utf16> nomeDoMenu = '#32768'.toNativeUtf16();
+  final Pointer<Utf16> nomeDaBarra = 'Shell_TrayWnd'.toNativeUtf16();
+  final Pointer<Utf16> nomeDaOutraBarra = 'Shell_SecondaryTrayWnd'.toNativeUtf16();
+  final Pointer<Utf16> nomeDoCartao = 'FLUTTER_RUNNER_WIN32_WINDOW'.toNativeUtf16();
+  final Pointer<Utf16> buf = calloc<Uint16>(130).cast<Utf16>();
+  final Pointer<_Ponto> ponto = calloc<_Ponto>();
+  final Pointer<_Retangulo> ret = calloc<_Retangulo>();
   _IzideskBandeja(DynamicLibrary u)
       : cursor = u.lookupFunction<_CursorN, _CursorD>('GetCursorPos'),
         noPonto = u.lookupFunction<_NoPontoN, _NoPontoD>('WindowFromPoint'),
@@ -206,45 +249,151 @@ class _IzideskBandeja {
         classe = u.lookupFunction<_ClasseN, _ClasseD>('GetClassNameW'),
         frente = u.lookupFunction<_FrenteN, _FrenteD>('GetForegroundWindow'),
         visivel = u.lookupFunction<_VisivelN, _VisivelD>('IsWindowVisible'),
-        procura = u.lookupFunction<_ProcuraN, _ProcuraD>('FindWindowExW');
+        maximizada = u.lookupFunction<_VisivelN, _VisivelD>('IsZoomed'),
+        procura = u.lookupFunction<_ProcuraN, _ProcuraD>('FindWindowExW'),
+        retangulo = u.lookupFunction<_RetanguloN, _RetanguloD>('GetWindowRect'),
+        estilo = u.lookupFunction<_LeEstiloN, _LeEstiloD>('GetWindowLongPtrW'),
+        tecla = u.lookupFunction<_TeclaN, _TeclaD>('GetAsyncKeyState'),
+        metrica = u.lookupFunction<_MetricaN, _MetricaD>('GetSystemMetrics');
+
+  String classeDe(int janela) {
+    if (janela == 0) return '';
+    final n = classe(janela, buf, 128);
+    return n > 0 ? buf.toDartString(length: n) : '';
+  }
+
+  /// O retângulo da janela (esquerda, cima, direita, baixo), ou null.
+  List<int>? retanguloDe(int janela) {
+    if (janela == 0 || retangulo(janela, ret) == 0) return null;
+    return [ret.ref.esquerda, ret.ref.cima, ret.ref.direita, ret.ref.baixo];
+  }
+
+  /// As barras de tarefas visíveis (a principal e as dos outros monitores).
+  List<List<int>> barras() {
+    final lista = <List<int>>[];
+    final principal = procura(0, 0, nomeDaBarra, nullptr);
+    final r = retanguloDe(principal);
+    if (r != null && visivel(principal) != 0) lista.add(r);
+    var outra = 0;
+    for (var i = 0; i < 8; i++) {
+      outra = procura(0, outra, nomeDaOutraBarra, nullptr);
+      if (outra == 0) break;
+      final ro = retanguloDe(outra);
+      if (ro != null && visivel(outra) != 0) lista.add(ro);
+    }
+    return lista;
+  }
+
+  /// A janela do cartão (a deste processo).
+  List<int>? cartao() {
+    var janela = 0;
+    for (var i = 0; i < 64; i++) {
+      janela = procura(0, janela, nomeDoCartao, nullptr);
+      if (janela == 0) return null;
+      if (_donoEhEste(janela)) return retanguloDe(janela);
+    }
+    return null;
+  }
 }
 
-String _classeDe(_IzideskBandeja b, int janela, Pointer<Utf16> buf) {
-  if (janela == 0) return '';
-  final n = b.classe(janela, buf, 128);
-  return n > 0 ? buf.toDartString(length: n) : '';
-}
+typedef _DonoDoProcessoN = Uint32 Function(IntPtr, Pointer<Uint32>);
+typedef _DonoDoProcessoD = int Function(int, Pointer<Uint32>);
+_DonoDoProcessoD? _donoDoProcesso;
 
-/// A barra de tarefas ou um painel/menu da bandeja está em uso agora: o mouse está sobre a barra
-/// (ou sobre os ícones ocultos), um painel dela está na frente, ou há um menu aberto.
-bool izideskBandejaEmUso() {
-  if (!Platform.isWindows) return false;
+bool _donoEhEste(int janela) {
   try {
-    final b = _bandeja ??= _IzideskBandeja(DynamicLibrary.open('user32.dll'));
-    final ponto = calloc<_Ponto>();
-    final buf = calloc<Uint16>(130).cast<Utf16>();
+    _donoDoProcesso ??= DynamicLibrary.open('user32.dll')
+        .lookupFunction<_DonoDoProcessoN, _DonoDoProcessoD>('GetWindowThreadProcessId');
+    final p = calloc<Uint32>();
     try {
-      if (b.cursor(ponto) != 0) {
-        // WindowFromPoint recebe o POINT por valor: no x64, os 8 bytes vão num registrador.
-        final empacotado = (ponto.ref.y << 32) | (ponto.ref.x & 0xFFFFFFFF);
-        final sob = b.noPonto(empacotado);
-        final raiz = sob == 0 ? 0 : b.ancestral(sob, _kRaiz);
-        if (_kBarraDeTarefas.contains(_classeDe(b, raiz, buf))) return true;
-      }
-      if (_kPaineisDaBandeja.contains(_classeDe(b, b.frente(), buf))) return true;
-      final menu = '#32768'.toNativeUtf16(allocator: calloc);
-      try {
-        final aberto = b.procura(0, 0, menu, nullptr);
-        if (aberto != 0 && b.visivel(aberto) != 0) return true;
-      } finally {
-        calloc.free(menu);
-      }
-      return false;
+      _donoDoProcesso!(janela, p);
+      return p.value == pid;
     } finally {
-      calloc.free(ponto);
-      calloc.free(buf);
+      calloc.free(p);
     }
   } catch (_) {
     return false;
+  }
+}
+
+bool _cruzam(List<int> a, List<int> b, {int folga = 0}) =>
+    a[0] < b[2] + folga && b[0] - folga < a[2] && a[1] < b[3] + folga && b[1] - folga < a[3];
+
+bool _encostaNaBarra(List<int> r, List<List<int>> barras) =>
+    barras.any((barra) => _cruzam(r, barra, folga: _kFolga));
+
+/// Pequena perto da barra: menos de 45% do comprimento dela (o painel de um programa, não uma
+/// janela grande sem moldura, como a de um editor maximizado).
+bool _pequenaPertoDaBarra(List<int> r, List<List<int>> barras) {
+  for (final barra in barras) {
+    if (!_cruzam(r, barra, folga: _kFolga)) continue;
+    final deitada = (barra[2] - barra[0]) >= (barra[3] - barra[1]);
+    final comprimento = deitada ? barra[2] - barra[0] : barra[3] - barra[1];
+    final lado = deitada ? r[2] - r[0] : r[3] - r[1];
+    if (lado < comprimento * 0.45) return true;
+  }
+  return false;
+}
+
+/// O que está em uso agora (para o diário), ou null. [soPaineis]: ignora o mouse sobre a barra
+/// (a pessoa está escrevendo no cartão; esconder a janela ativa mandaria o que ela digita para
+/// outro lugar).
+String? izideskBandejaEmUso({bool soPaineis = false}) {
+  if (!Platform.isWindows) return null;
+  try {
+    final b = _bandeja ??= _IzideskBandeja(DynamicLibrary.open('user32.dll'));
+    if (!soPaineis && b.cursor(b.ponto) != 0) {
+      // WindowFromPoint recebe o POINT por valor: no x64, os 8 bytes vão num registrador.
+      final empacotado = (b.ponto.ref.y << 32) | (b.ponto.ref.x & 0xFFFFFFFF);
+      final sob = b.noPonto(empacotado);
+      final raiz = sob == 0 ? 0 : b.ancestral(sob, _kRaiz);
+      final classe = b.classeDe(raiz);
+      if (_kSobOCursor.contains(classe)) return 'mouse sobre $classe';
+    }
+    final frente = b.frente();
+    final classe = b.classeDe(frente);
+    if (_kPaineisNaFrente.contains(classe)) return 'painel $classe';
+    final barras = b.barras();
+    // O próprio cartão na frente (a pessoa clicou nele ou está escrevendo) é pequeno, sem barra
+    // de título e encosta na barra de tarefas: não é painel de ninguém.
+    if (frente != 0 && !_kBarraDeTarefas.contains(classe) && !_donoEhEste(frente)) {
+      final dono = b.ancestral(frente, _kDonoRaiz);
+      if (dono != 0 && dono != frente && _kBarraDeTarefas.contains(b.classeDe(dono))) {
+        return 'menu da barra ($classe)';
+      }
+      final r = b.retanguloDe(frente);
+      if (r != null &&
+          (b.estilo(frente, _kEstilo) & _kBarraDeTitulo) == 0 &&
+          b.maximizada(frente) == 0 &&
+          _pequenaPertoDaBarra(r, barras)) {
+        return 'painel perto da barra ($classe)';
+      }
+    }
+    final cartao = b.cartao();
+    var menu = 0;
+    for (var i = 0; i < 16; i++) {
+      menu = b.procura(0, menu, b.nomeDoMenu, nullptr);
+      if (menu == 0) break;
+      if (b.visivel(menu) == 0) continue;
+      final r = b.retanguloDe(menu);
+      if (r == null) continue;
+      if (_encostaNaBarra(r, barras) || (cartao != null && _cruzam(r, cartao))) return 'menu';
+    }
+    return null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/// O botão principal do mouse está apertado agora (com os botões trocados, o direito).
+bool izideskBotaoApertado() {
+  if (!Platform.isWindows) return true;
+  try {
+    final b = _bandeja ??= _IzideskBandeja(DynamicLibrary.open('user32.dll'));
+    final trocados = b.metrica(23) != 0; // SM_SWAPBUTTON
+    final estado = b.tecla(trocados ? 0x02 : 0x01); // VK_RBUTTON : VK_LBUTTON
+    return (estado & 0x8000) != 0;
+  } catch (_) {
+    return true;
   }
 }

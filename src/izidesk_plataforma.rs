@@ -129,8 +129,18 @@ fn gravar_estacao_publica(id: &str) {
     }
     let sessao = crate::platform::get_current_process_session_id().unwrap_or(0);
     let corpo = format!("{id}\n{sessao}\n{}\n", agora());
+    // A pasta pode ter sido criada por um usuário comum (o %ProgramData% deixa): o processo do
+    // sistema não escreve através de um link que ele tenha deixado ali. Apaga o que houver com o
+    // nome de passagem (apagar um link apaga só o link) e cria o arquivo NOVO; se alguém plantar
+    // outro no meio-tempo, a criação falha e fica para o próximo batimento.
     let ao_lado = pasta.join("estacao.novo");
-    if std::fs::write(&ao_lado, corpo).is_ok() {
+    let _ = std::fs::remove_file(&ao_lado);
+    let gravou = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&ao_lado)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, corpo.as_bytes()));
+    if gravou.is_ok() {
         let _ = std::fs::rename(&ao_lado, pasta.join("estacao.txt"));
     }
 }
@@ -527,6 +537,11 @@ async fn laco() {
             }
         };
 
+        // Recusado ou sem resposta: a oferta de atualização deixa de valer até o próximo batimento
+        // aceito (a pausa e o bloqueio do dono passam a valer na hora).
+        if !matches!(resposta, Resposta::Ok(_)) {
+            crate::izidesk_atualiza::sem_oferta();
+        }
         match resposta {
             Resposta::Ok(dados) => {
                 if estacao.is_none() {
@@ -579,9 +594,6 @@ async fn laco() {
                         relato_enviado.as_ref(),
                     );
                 }
-                if instalado {
-                    crate::izidesk_atualiza::sinal_de_vida();
-                }
             }
             Resposta::Recusado(401) if estacao.is_some() => {
                 // A credencial deixou de valer (a Estação foi revogada ou reenrolada):
@@ -620,11 +632,6 @@ async fn laco() {
                 proxima_chamada = Instant::now() + batimento;
             }
             Resposta::Falhou => {
-                // Sem resposta (rede, Plataforma fora do ar): o programa está vivo assim mesmo. Uma
-                // versão nova não volta só porque a Plataforma estava em manutenção.
-                if instalado {
-                    crate::izidesk_atualiza::sinal_de_vida();
-                }
                 crate::izidesk_diario::conta(
                     "plataforma",
                     "sem-resposta",

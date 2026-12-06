@@ -21,7 +21,17 @@ String izideskPastaDasMiniaturas() {
       for (final entrada in Directory(app).listSync(followLinks: false)) {
         final nome = entrada.path.split('\\').last;
         if (entrada is Directory && nome != 'Miniaturas' && nome.toLowerCase() == 'miniaturas') {
-          entrada.renameSync(pasta);
+          // Em dois passos, por um nome de passagem: no Windows, o Dart apaga o destino que já
+          // existe antes de renomear, e "Miniaturas" é a própria pasta com outra grafia.
+          final passagem = Directory('$app\\Miniaturas.renomeando');
+          if (passagem.existsSync()) break;
+          final meio = entrada.renameSync(passagem.path);
+          try {
+            meio.renameSync(pasta);
+          } catch (_) {
+            // Não deu o segundo passo: volta o nome de antes (o caminho vale do mesmo jeito).
+            meio.renameSync(entrada.path);
+          }
           break;
         }
       }

@@ -137,80 +137,182 @@ enum _Fase { pergunta, baixando, conferindo, abrindo, erro }
 
 String _mb(int bytes) => (bytes / (1024 * 1024)).toStringAsFixed(1).replaceAll('.', ',');
 
-/// Abre a janela de atualização (o clique no botão Atualizar).
-void izideskAbreAtualizar(IzVersaoNova nova, List<String> sessoes) {
+/// Uma sessão aberta no programa (em qualquer janela), como o motor a vê.
+class _Sessao {
+  final String rotulo;
+  final bool gravando;
+  const _Sessao(this.rotulo, this.gravando);
+}
+
+String _rotuloDaSessao(String nome, String tipo) {
+  if (tipo == 'arquivos') return '$nome (Transferência de arquivos)';
+  if (tipo == 'camera') return '$nome (câmera)';
+  if (tipo == 'terminal') return '$nome (terminal)';
+  if (tipo == 'tunel') return '$nome (túnel)';
+  return nome;
+}
+
+/// As sessões do programa inteiro: a da Transferência de arquivos mora em outra janela, e a janela
+/// do programa não a vê. `null` quando o motor não respondeu.
+Future<List<_Sessao>?> _sessoesDoPrograma() async {
+  try {
+    final r = jsonDecode(await bind.mainGetCommon(key: 'izidesk-operador-sessoes'));
+    if (r is! Map || r['sessoes'] is! List) return null;
+    final lista = <_Sessao>[
+      for (final s in r['sessoes'] as List)
+        if (s is Map)
+          _Sessao(_rotuloDaSessao((s['nome'] ?? '').toString(), (s['tipo'] ?? '').toString()),
+              s['gravando'] == true),
+    ];
+    lista.sort((a, b) => a.rotulo.compareTo(b.rotulo));
+    return lista;
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Abre a janela de atualização (o clique no botão Atualizar). [daJanela]: os nomes das Estações
+/// com sessão nesta janela, mostrados até o motor responder com a lista do programa inteiro.
+void izideskAbreAtualizar(IzVersaoNova nova, List<String> daJanela) {
   var fase = _Fase.pergunta;
   var baixado = 0;
   var total = nova.bytes;
   var erro = '';
+  // false: a troca pode ter mexido no arquivo (a janela não diz "Nada foi trocado").
+  var intacto = true;
+  // O erro veio depois da troca, ao abrir a versão nova: ela já está no lugar.
+  var depoisDaTroca = false;
+  var sessoes = List<String>.from(daJanela);
+  var gravando = <String>[];
+  // A janela fechou: nenhum relógio ou resposta atrasada mexe mais nela.
+  var encerrada = false;
+  var consultando = false;
+  var conferindoSessoes = false;
   Timer? acompanha;
   StateSetter? redesenha;
+
+  void desenha() {
+    if (!encerrada) redesenha?.call(() {});
+  }
 
   void para() {
     acompanha?.cancel();
     acompanha = null;
   }
 
+  Future<void> atualizaSessoes() async {
+    final lista = await _sessoesDoPrograma();
+    if (lista == null) return;
+    sessoes = [for (final s in lista) s.rotulo];
+    gravando = [for (final s in lista) if (s.gravando) s.rotulo];
+  }
+
   Future<void> reabre() async {
-    final r = await bind.mainGetCommon(key: 'izidesk-operador-reabre');
+    String r;
+    try {
+      r = await bind.mainGetCommon(key: 'izidesk-operador-reabre');
+    } catch (_) {
+      r = 'Não deu para abrir a versão nova. Ela já está no lugar: feche o Operador e abra de novo pelo atalho.';
+    }
     if (r != 'ok') {
       fase = _Fase.erro;
       erro = r;
-      redesenha?.call(() {});
+      depoisDaTroca = true;
+      desenha();
       return;
     }
     izideskDiario('atualização: fechando para abrir a ${nova.versao}');
     await Future.delayed(const Duration(milliseconds: 900));
-    // Fecha o programa inteiro (as sessões abertas são encerradas): o ajudante abre a versão nova.
+    // Fecha o programa inteiro (as sessões abertas são encerradas): o pacote novo espera este
+    // fechar e abre a versão nova.
     exit(0);
   }
 
-  void comeca() {
+  Future<void> acompanhaUmaVez() async {
+    // Uma consulta de cada vez: a resposta lenta não chama o reabre duas vezes.
+    if (consultando || encerrada || fase == _Fase.abrindo) return;
+    consultando = true;
+    try {
+      final s = jsonDecode(await bind.mainGetCommon(key: 'izidesk-operador-atualizacao'));
+      if (encerrada || acompanha == null || fase == _Fase.abrindo || s is! Map) return;
+      if (s['baixado'] is int) baixado = s['baixado'] as int;
+      if (s['total'] is int && (s['total'] as int) > 0) total = s['total'] as int;
+      switch ((s['fase'] ?? '').toString()) {
+        case 'baixando':
+          fase = _Fase.baixando;
+          break;
+        case 'conferindo':
+          fase = _Fase.conferindo;
+          break;
+        case 'pronta':
+          para();
+          fase = _Fase.abrindo;
+          desenha();
+          await reabre();
+          return;
+        case 'erro':
+          para();
+          fase = _Fase.erro;
+          erro = (s['erro'] ?? '').toString();
+          intacto = s['intacto'] != false;
+          break;
+        default:
+          // Parado, sem erro: o trabalho foi cancelado. Volta à pergunta.
+          para();
+          fase = _Fase.pergunta;
+          break;
+      }
+      desenha();
+    } catch (_) {
+    } finally {
+      consultando = false;
+    }
+  }
+
+  Future<void> comeca() async {
+    // Só da pergunta ou do erro (o Enter e o clique não começam duas vezes).
+    if (encerrada || conferindoSessoes) return;
+    if (fase != _Fase.pergunta && fase != _Fase.erro) return;
+    // De novo, na hora do clique: uma sessão aberta depois da pergunta não foi avisada, e uma
+    // gravação em andamento estragaria o arquivo.
+    conferindoSessoes = true;
+    final avisadas = List<String>.from(sessoes);
+    await atualizaSessoes();
+    conferindoSessoes = false;
+    if (encerrada) return;
+    if (gravando.isNotEmpty || sessoes.any((s) => !avisadas.contains(s))) {
+      fase = _Fase.pergunta;
+      desenha();
+      return;
+    }
     fase = _Fase.baixando;
     baixado = 0;
     erro = '';
-    redesenha?.call(() {});
+    intacto = true;
+    depoisDaTroca = false;
+    desenha();
     izideskDiario(sessoes.isEmpty
         ? 'atualização: o técnico pediu a ${nova.versao}'
         : 'atualização: o técnico pediu a ${nova.versao}, encerrando ${sessoes.join(', ')}');
-    bind.mainGetCommon(key: 'izidesk-operador-atualiza').then((r) {
-      if (r != 'ok') {
-        fase = _Fase.erro;
-        erro = r;
-        redesenha?.call(() {});
-        return;
-      }
-      para();
-      acompanha = Timer.periodic(const Duration(milliseconds: 200), (_) async {
-        try {
-          final s = jsonDecode(await bind.mainGetCommon(key: 'izidesk-operador-atualizacao'));
-          if (s is! Map) return;
-          baixado = s['baixado'] is int ? s['baixado'] as int : baixado;
-          if (s['total'] is int && (s['total'] as int) > 0) total = s['total'] as int;
-          switch ((s['fase'] ?? '').toString()) {
-            case 'baixando':
-              fase = _Fase.baixando;
-              break;
-            case 'conferindo':
-              fase = _Fase.conferindo;
-              break;
-            case 'pronta':
-              para();
-              fase = _Fase.abrindo;
-              redesenha?.call(() {});
-              reabre();
-              return;
-            case 'erro':
-              para();
-              fase = _Fase.erro;
-              erro = (s['erro'] ?? '').toString();
-              break;
-          }
-          redesenha?.call(() {});
-        } catch (_) {}
-      });
-    });
+    String r;
+    try {
+      r = await bind.mainGetCommon(key: 'izidesk-operador-atualiza:${nova.versao}');
+    } catch (_) {
+      r = 'O Operador não conseguiu começar a atualização.';
+    }
+    if (encerrada) return;
+    if (r != 'ok') {
+      fase = _Fase.erro;
+      erro = r;
+      desenha();
+      return;
+    }
+    para();
+    acompanha = Timer.periodic(const Duration(milliseconds: 200), (_) => acompanhaUmaVez());
   }
+
+  // A lista do programa inteiro, assim que o motor responder.
+  atualizaSessoes().then((_) => desenha());
 
   gFFI.dialogManager.dismissByTag(_kTag);
   gFFI.dialogManager.show((setState, close, context) {
@@ -222,8 +324,15 @@ void izideskAbreAtualizar(IzVersaoNova nova, List<String> sessoes) {
     }
 
     void cancela() {
-      bind.mainGetCommon(key: 'izidesk-operador-cancela');
-      fecha();
+      if (fase != _Fase.baixando) return;
+      bind.mainGetCommon(key: 'izidesk-operador-cancela').then((r) {
+        // "tarde": a troca já começou e segue até o fim; a janela continua acompanhando.
+        if (r == 'tarde') return;
+        izideskDiario('atualização: o técnico cancelou o download');
+        fecha();
+      }).catchError((_) {
+        fecha();
+      });
     }
 
     final Widget cartao;
@@ -231,9 +340,9 @@ void izideskAbreAtualizar(IzVersaoNova nova, List<String> sessoes) {
     VoidCallback? aoCancelar;
     switch (fase) {
       case _Fase.pergunta:
-        aoConfirmar = comeca;
+        aoConfirmar = gravando.isEmpty ? comeca : null;
         aoCancelar = fecha;
-        cartao = _pergunta(c, nova, sessoes, aoAgoraNao: fecha, aoAtualizar: comeca);
+        cartao = _pergunta(c, nova, sessoes, gravando, aoAgoraNao: fecha, aoAtualizar: comeca);
         break;
       case _Fase.baixando:
         aoCancelar = cancela;
@@ -259,7 +368,8 @@ void izideskAbreAtualizar(IzVersaoNova nova, List<String> sessoes) {
       case _Fase.erro:
         aoConfirmar = comeca;
         aoCancelar = fecha;
-        cartao = _erro(c, nova, erro, aoFechar: fecha, aoTentar: comeca);
+        cartao = _erro(c, nova, erro,
+            nadaTrocado: intacto && !depoisDaTroca, aoFechar: fecha, aoTentar: comeca);
         break;
     }
     return IzDialogo(
@@ -271,7 +381,10 @@ void izideskAbreAtualizar(IzVersaoNova nova, List<String> sessoes) {
         filho: izVeu(context, cartao),
       ),
     );
-  }, tag: _kTag).whenComplete(para);
+  }, tag: _kTag).whenComplete(() {
+    encerrada = true;
+    para();
+  });
 }
 
 Widget _cabecalhoDoDialogo(IzCores c,
@@ -342,11 +455,41 @@ Widget _versoes(IzCores c, IzVersaoNova nova) {
   );
 }
 
-Widget _pergunta(IzCores c, IzVersaoNova nova, List<String> sessoes,
+String _lista(List<String> nomes) => nomes.length <= 1
+    ? nomes.join()
+    : '${nomes.sublist(0, nomes.length - 1).join(', ')} e ${nomes.last}';
+
+/// A faixa vermelha da pergunta: as sessões que serão encerradas, ou a gravação que trava.
+Widget _faixa(IzCores c, String forte, String resto) => Container(
+      margin: const EdgeInsets.only(top: 12),
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      decoration: BoxDecoration(
+        color: c.ruimSuave,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 1),
+            child: izIcone('alerta', 16, c.ruim),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text.rich(
+              TextSpan(children: [
+                TextSpan(text: forte, style: izTexto(12.8, c.texto, w: FontWeight.w700, lh: 18)),
+                TextSpan(text: resto),
+              ]),
+              style: izTexto(12.8, c.texto2, lh: 18),
+            ),
+          ),
+        ],
+      ),
+    );
+
+Widget _pergunta(IzCores c, IzVersaoNova nova, List<String> sessoes, List<String> gravando,
     {required VoidCallback aoAgoraNao, required VoidCallback aoAtualizar}) {
-  final nomes = sessoes.length <= 1
-      ? sessoes.join()
-      : '${sessoes.sublist(0, sessoes.length - 1).join(', ')} e ${sessoes.last}';
   return _caixa(
     c,
     Column(
@@ -381,43 +524,27 @@ Widget _pergunta(IzCores c, IzVersaoNova nova, List<String> sessoes,
               ],
             ),
           ),
-        if (sessoes.isNotEmpty)
-          Container(
-            margin: const EdgeInsets.only(top: 12),
-            padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-            decoration: BoxDecoration(
-              color: c.ruimSuave,
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.only(top: 1),
-                  child: izIcone('alerta', 16, c.ruim),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text.rich(
-                    TextSpan(children: [
-                      TextSpan(
-                        text: sessoes.length == 1
-                            ? '1 sessão aberta será encerrada: '
-                            : '${sessoes.length} sessões abertas serão encerradas: ',
-                        style: izTexto(12.8, c.texto, w: FontWeight.w700, lh: 18),
-                      ),
-                      TextSpan(text: '$nomes. Nas Estações, o IZIDESK continua aberto.'),
-                    ]),
-                    style: izTexto(12.8, c.texto2, lh: 18),
-                  ),
-                ),
-              ],
-            ),
-          ),
+        // Fechar agora estragaria o arquivo da gravação: a atualização espera ela parar.
+        if (gravando.isNotEmpty)
+          _faixa(
+              c,
+              gravando.length == 1
+                  ? 'A sessão ${gravando.first} está sendo gravada. '
+                  : 'As sessões ${_lista(gravando)} estão sendo gravadas. ',
+              'Pare a gravação antes de atualizar: fechar agora estragaria o arquivo.')
+        else if (sessoes.isNotEmpty)
+          _faixa(
+              c,
+              sessoes.length == 1
+                  ? '1 sessão aberta será encerrada: '
+                  : '${sessoes.length} sessões abertas serão encerradas: ',
+              '${_lista(sessoes)}. Nas Estações, o IZIDESK continua aberto.'),
         _botoes(c, [
           izBotao(c, 'Agora não', aoTocar: aoAgoraNao),
           izBotao(c, sessoes.isEmpty ? 'Atualizar' : 'Encerrar e atualizar',
-              aoTocar: aoAtualizar, tipo: IzTipoDeBotao.principal, icone: 'baixar'),
+              aoTocar: gravando.isEmpty ? aoAtualizar : null,
+              tipo: IzTipoDeBotao.principal,
+              icone: 'baixar'),
         ]),
       ],
     ),
@@ -583,10 +710,11 @@ class _IzAndamentoState extends State<_IzAndamento> with SingleTickerProviderSta
 }
 
 Widget _erro(IzCores c, IzVersaoNova nova, String erro,
-    {required VoidCallback aoFechar, required VoidCallback aoTentar}) {
-  final texto = erro.trim().isEmpty
-      ? 'A atualização parou no meio. Nada foi trocado: o Operador segue na ${nova.minha}.'
-      : erro.trim();
+    {required bool nadaTrocado, required VoidCallback aoFechar, required VoidCallback aoTentar}) {
+  var motivo = erro.trim().isEmpty ? 'A atualização parou no meio.' : erro.trim();
+  if (!RegExp(r'[.!?]$').hasMatch(motivo)) motivo = '$motivo.';
+  final texto =
+      nadaTrocado ? '$motivo Nada foi trocado: o Operador segue na ${nova.minha}.' : motivo;
   return _caixa(
     c,
     Column(

@@ -2394,6 +2394,27 @@ pub mod sessions {
         SESSIONS.read().unwrap().values().cloned().collect()
     }
 
+    /// IZIDESK Operador: as sessões abertas no programa inteiro (todas as janelas), para o aviso
+    /// da atualização com um clique: (ID do motor, tipo, gravando agora).
+    pub fn izidesk_abertas() -> Vec<(String, &'static str, bool)> {
+        SESSIONS
+            .read()
+            .unwrap()
+            .iter()
+            .filter(|(_, s)| !s.session_handlers.read().unwrap().is_empty())
+            .map(|((id, tipo), s)| {
+                let tipo = match *tipo {
+                    ConnType::DEFAULT_CONN => "controle",
+                    ConnType::FILE_TRANSFER => "arquivos",
+                    ConnType::VIEW_CAMERA => "camera",
+                    ConnType::TERMINAL => "terminal",
+                    _ => "tunel",
+                };
+                (id.clone(), tipo, s.lc.read().unwrap().record_state)
+            })
+            .collect()
+    }
+
     #[inline]
     #[cfg(not(target_os = "ios"))]
     pub fn has_sessions_running(conn_type: ConnType) -> bool {

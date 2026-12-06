@@ -170,10 +170,15 @@ pub fn pasta_de_registro(nome_tecnico: &str) -> String {
 
 /// Até a 2.0.0.27 os registros ficavam em "log", com os nomes técnicos do motor. Na primeira
 /// abertura da versão nova, a pasta antiga passa inteira para "Registros\Antigos"; ela sai sozinha
-/// 14 dias depois da última mudança. Se algum programa ainda segurar arquivos nela, fica para a
-/// próxima abertura.
+/// 14 dias depois da mudança. Se algum programa ainda segurar arquivos nela, fica para a próxima
+/// abertura.
+///
+/// A data da mudança fica escrita num arquivo dentro dela: a data da própria pasta é a do último
+/// registro antigo (mudar a pasta de lugar não muda a data), e ela sairia na hora.
 #[cfg(windows)]
 pub fn muda_registros_antigos() {
+    const DIAS: u64 = 14;
+    const MARCA: &str = "Data da mudança.txt";
     let nova = hbb_common::config::Config::log_path();
     // Sem a pasta nova (compilado sem a marca), não há o que mudar.
     if nova.file_name().map_or(true, |n| n == "log") {
@@ -184,15 +189,38 @@ pub fn muda_registros_antigos() {
     };
     let antiga = app.join("log");
     let antigos = nova.join("Antigos");
-    if antiga.is_dir() && !antigos.exists() && std::fs::create_dir_all(&nova).is_ok() {
-        let _ = std::fs::rename(&antiga, &antigos);
+    let agora = hbb_common::chrono::Local::now();
+    let marca = antigos.join(MARCA);
+    let escreve_a_marca = || {
+        let _ = std::fs::write(
+            &marca,
+            format!(
+                "{}\r\nRegistros das versões anteriores do IZIDESK, mudados para cá em {}. Esta pasta sai sozinha {DIAS} dias depois.\r\n",
+                agora.timestamp(),
+                agora.format("%d/%m/%Y %H:%M")
+            ),
+        );
+    };
+    if antiga.is_dir()
+        && !antigos.exists()
+        && std::fs::create_dir_all(&nova).is_ok()
+        && std::fs::rename(&antiga, &antigos).is_ok()
+    {
+        escreve_a_marca();
+        return;
     }
-    let vencida = std::fs::metadata(&antigos)
-        .and_then(|m| m.modified())
+    if !antigos.is_dir() {
+        return;
+    }
+    let desde = std::fs::read_to_string(&marca)
         .ok()
-        .and_then(|quando| quando.elapsed().ok())
-        .map_or(false, |idade| idade > std::time::Duration::from_secs(14 * 24 * 3600));
-    if vencida {
+        .and_then(|texto| texto.lines().next().and_then(|l| l.trim().parse::<i64>().ok()));
+    let Some(desde) = desde else {
+        // Sem a marca (a gravação falhou, ou outro processo mudou a pasta agora): conta de hoje.
+        escreve_a_marca();
+        return;
+    };
+    if agora.timestamp() - desde > (DIAS * 24 * 3600) as i64 {
         let _ = std::fs::remove_dir_all(&antigos);
     }
 }
