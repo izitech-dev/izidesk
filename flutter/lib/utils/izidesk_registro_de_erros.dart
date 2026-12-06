@@ -3,7 +3,9 @@
 // No programa compilado, um erro de tela vira um retângulo cinza e não deixa rastro. Aqui cada
 // erro vai para um arquivo, ao lado dos registros do motor:
 //
-//   %APPDATA%\<nome do programa>\log\erros-da-tela.log
+//   %APPDATA%\<nome do programa>\Registros\Janela\erros-da-tela.log
+//
+// (até a 2.0.0.27, em "log"; a pasta de registros mudou em 06/12/2026, a pedido do dono)
 //
 // (IZIDESK-Operador ou IZIDESK.) O arquivo guarda a hora, a janela, o erro e o caminho dele no
 // código. Não guarda senha nem token: só o que o próprio erro diz. Passou de 1 MB, fica com o
@@ -28,7 +30,7 @@ void izideskRegistraErrosDaTela(List<String> args) {
     final exe = Platform.resolvedExecutable.split(RegExp(r'[\\/]')).last;
     final nome = exe.toLowerCase().endsWith('.exe') ? exe.substring(0, exe.length - 4) : exe;
     if (nome.isEmpty) return;
-    _arquivo = File('$appData\\$nome\\log\\erros-da-tela.log');
+    _arquivo = File('$appData\\$nome\\Registros\\Janela\\erros-da-tela.log');
     _janela = args.length > 1 && args.first == 'multi_window'
         ? 'janela ${args[1]}'
         : 'janela principal';

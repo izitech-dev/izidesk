@@ -10,6 +10,7 @@
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/izidesk_operador_atualiza.dart';
 import 'package:flutter_hbb/common/izidesk_operador_visual.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/consts.dart';
@@ -46,6 +47,14 @@ class IzideskMoldura extends StatelessWidget {
     this.sufixoDaAba = '',
   }) : super(key: key);
 
+  /// Os nomes das Estações com sessão aberta nesta janela (não conta "Nova Conexão" nem a aba de
+  /// um posto ainda abrindo).
+  List<String> _sessoesAbertas() => controller.state.value.tabs
+      .map((aba) => aba.key)
+      .where((chave) => !izideskEhNovaConexao(chave) && !izideskEhAbaProvisoria(chave))
+      .map(izideskNomeDaEstacao)
+      .toList();
+
   @override
   Widget build(BuildContext context) {
     return ValueListenableBuilder<double>(
@@ -57,7 +66,12 @@ class IzideskMoldura extends StatelessWidget {
             height: _kAlturaDoCabecalho * z,
             child: IzideskEscalaDaTela(
               z: z,
-              child: _Cabecalho(aoFecharJanela: aoFecharJanela),
+              child: _Cabecalho(
+                aoFecharJanela: aoFecharJanela,
+                // O botão Atualizar (amostra operador-atualiza-v1): só na janela do programa (a das
+                // abas "Nova Conexão"), não na da Transferência de arquivos.
+                sessoesAbertas: aoNovaConexao == null ? null : _sessoesAbertas,
+              ),
             ),
           ),
           SizedBox(
@@ -82,7 +96,12 @@ class IzideskMoldura extends StatelessWidget {
 
 class _Cabecalho extends StatelessWidget {
   final Future<void> Function() aoFecharJanela;
-  const _Cabecalho({Key? key, required this.aoFecharJanela}) : super(key: key);
+
+  /// Na janela do programa: as sessões abertas, para a janela de atualização avisar quais serão
+  /// encerradas. Sem ele (Transferência de arquivos), o botão Atualizar não aparece.
+  final List<String> Function()? sessoesAbertas;
+  const _Cabecalho({Key? key, required this.aoFecharJanela, this.sessoesAbertas})
+      : super(key: key);
 
   WindowController get _janela => WindowController.fromWindowId(stateGlobal.windowId);
 
@@ -93,6 +112,8 @@ class _Cabecalho extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = IzCores.of(context);
+    final sessoes = sessoesAbertas;
+    if (sessoes != null) izideskVigiaAVersaoNova();
     return Container(
       decoration: BoxDecoration(
         color: c.surf,
@@ -126,6 +147,15 @@ class _Cabecalho extends StatelessWidget {
               ),
             ),
           ),
+          // O botão Atualizar, no canto esquerdo (vazio até aqui): no direito ele chegaria ao nome
+          // IZIDESK com a janela estreita (amostra operador-atualiza-v1). Vem depois da área de
+          // arrastar a janela, que cobre o cabeçalho inteiro, para receber o clique.
+          if (sessoes != null)
+            Positioned(
+              left: 12,
+              top: 14,
+              child: IzideskBotaoAtualizar(sessoesAbertas: sessoes),
+            ),
           Positioned(
             right: 12,
             top: 14,

@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/izidesk_operador_atualiza.dart';
 import 'package:flutter_hbb/common/izidesk_operador_visual.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/consts.dart';
@@ -349,6 +350,8 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
                       return IzideskAvisoDaSessao(abaAtiva: ativa);
                     }),
                     const IzideskAvisoDeGravacao(),
+                    // "Operador atualizado" (amostra operador-atualiza-v1): some sozinho.
+                    const IzideskAvisoDeAtualizado(),
                   ],
                 ),
               ),

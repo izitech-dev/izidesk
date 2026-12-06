@@ -29,13 +29,48 @@ const SET_FOREGROUND_WINDOW_ENV_KEY: &str = "SET_FOREGROUND_WINDOW";
 // The extraction directory follows whatever executable the payload asks for, so a
 // custom client gets its own directory instead of sharing RustDesk's. Falls back to
 // APP_PREFIX when no package is injected, which keeps stock builds unchanged.
+//
+// IZIDESK (06/12/2026): o nome da pasta é o do programa, com a grafia dele ("IZIDESK",
+// "IZIDESK-Operador"). Até a 2.0.0.27 ela nascia em minúsculas ("izidesk").
 fn app_dir_name(exe: &str) -> String {
     Path::new(&exe.replace('\\', "/"))
         .file_stem()
         .and_then(|stem| stem.to_str())
-        .map(|stem| stem.trim().to_lowercase())
+        .map(|stem| stem.trim().to_owned())
         .filter(|stem| !stem.is_empty())
         .unwrap_or_else(|| APP_PREFIX.to_owned())
+}
+
+// IZIDESK: o Windows não muda a grafia de uma pasta que já existe ("izidesk" continua
+// "izidesk" mesmo pedindo "IZIDESK"). A que já existe com outra grafia é renomeada aqui,
+// antes de descompactar; se alguma coisa estiver segurando arquivos nela, fica para a
+// próxima abertura (o caminho vale do mesmo jeito: o Windows não diferencia maiúsculas).
+fn acerta_a_grafia(dir: &Path) {
+    let (Some(pai), Some(nome)) = (dir.parent(), dir.file_name().and_then(|n| n.to_str())) else {
+        return;
+    };
+    let Ok(entradas) = std::fs::read_dir(pai) else {
+        return;
+    };
+    for entrada in entradas.flatten() {
+        let atual = entrada.file_name();
+        let Some(atual) = atual.to_str() else {
+            continue;
+        };
+        if atual == nome || !atual.eq_ignore_ascii_case(nome) {
+            continue;
+        }
+        if std::fs::rename(entrada.path(), dir).is_err() {
+            // Em dois passos, por um nome de passagem.
+            let passagem = pai.join(format!("{nome}.renomeando"));
+            if std::fs::rename(entrada.path(), &passagem).is_ok()
+                && std::fs::rename(&passagem, dir).is_err()
+            {
+                let _ = std::fs::rename(&passagem, entrada.path());
+            }
+        }
+        return;
+    }
 }
 
 fn is_timestamp_matches(dir: &Path, ts: &mut u64) -> bool {
@@ -167,7 +202,9 @@ fn setup(
     } else {
         // home dir
         if let Some(dir) = dirs::data_local_dir() {
-            dir.join(app_dir_name(&reader.exe))
+            let dir = dir.join(app_dir_name(&reader.exe));
+            acerta_a_grafia(&dir);
+            dir
         } else {
             eprintln!("not found data local dir");
             return None;

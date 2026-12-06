@@ -61,7 +61,9 @@ pub fn nome_base() -> Option<String> {
 }
 
 fn nome_do_posto(base: &str, n: u8) -> String {
-    format!("{base}-posto{n}")
+    // "IZIDESK-Posto1" (até a 2.0.0.27, "IZIDESK-posto1"; o Windows acha uma pela outra, e a pasta
+    // antiga é renomeada em `prepara`).
+    format!("{base}-Posto{n}")
 }
 
 /// A pasta de configuração do motor deste processo (no Cliente instalado, a do sistema).
@@ -88,12 +90,18 @@ pub fn caminho_principal(nome: &str) -> PathBuf {
 
 /// A pasta de registros do IZIDESK principal (o diário de todos os motores fica junto).
 pub fn pasta_de_registros_principal() -> PathBuf {
+    let propria = Config::log_path();
     if eh_posto() {
         if let Some(app) = pasta_principal().and_then(|p| p.parent().map(|a| a.to_path_buf())) {
-            return app.join("log");
+            // O mesmo nome da pasta de registros deste processo ("Registros").
+            let nome = propria
+                .file_name()
+                .map(|n| n.to_os_string())
+                .unwrap_or_else(|| "Registros".into());
+            return app.join(nome);
         }
     }
-    Config::log_path()
+    propria
 }
 
 /// A pasta de configuração do posto N, vista de fora dele (pelo serviço). A pasta de um motor é
@@ -150,6 +158,11 @@ fn prepara(n: u8, atende: bool) {
     }
     POSTO.store(n, Ordering::SeqCst);
     *config::APP_NAME.write().unwrap() = nome_do_posto(&base, n);
+    // A pasta do posto com a grafia certa ("IZIDESK-Posto1"), também a que já existia.
+    #[cfg(windows)]
+    if let Some(app) = Config::path("x").parent().and_then(|p| p.parent()) {
+        crate::izidesk::acerta_a_grafia(app);
+    }
     if !atende {
         return;
     }

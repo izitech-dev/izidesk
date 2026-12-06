@@ -7,9 +7,29 @@ import 'dart:io';
 
 import 'package:flutter_hbb/models/platform_model.dart';
 
+bool _grafiaConferida = false;
+
+/// `%APPDATA%\<programa>\Miniaturas` (até a 2.0.0.27, "miniaturas": a pasta antiga é renomeada na
+/// primeira vez; o Windows não muda sozinho a grafia de uma pasta que já existe).
 String izideskPastaDasMiniaturas() {
   final base = Platform.environment['APPDATA'] ?? Directory.systemTemp.path;
-  return '$base\\${bind.mainGetAppNameSync()}\\miniaturas';
+  final app = '$base\\${bind.mainGetAppNameSync()}';
+  final pasta = '$app\\Miniaturas';
+  if (!_grafiaConferida) {
+    _grafiaConferida = true;
+    try {
+      for (final entrada in Directory(app).listSync(followLinks: false)) {
+        final nome = entrada.path.split('\\').last;
+        if (entrada is Directory && nome != 'Miniaturas' && nome.toLowerCase() == 'miniaturas') {
+          entrada.renameSync(pasta);
+          break;
+        }
+      }
+    } catch (_) {
+      // Se não der agora (arquivo aberto), o caminho vale do mesmo jeito.
+    }
+  }
+  return pasta;
 }
 
 /// O arquivo da miniatura de uma Estação, pelo ID do motor. Cria a pasta se faltar.

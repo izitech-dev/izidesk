@@ -8,7 +8,7 @@
 //! 10:36:27.139 | operador   | conectado; a Estação está na sessão 10 (a escolhida)
 //! ```
 //!
-//! Fica num arquivo por dia ("diario-AAAA-MM-DD.log"), na pasta "diario" ao lado dos registros
+//! Fica num arquivo por dia ("diario-AAAA-MM-DD.log"), na pasta "Diário" ao lado dos registros
 //! do motor. No Cliente instalado, o serviço e o IZIDESK de cada sessão rodam como o sistema e
 //! escrevem no mesmo arquivo, numa pasta que só o sistema lê; a janela do Cliente roda como a
 //! pessoa e escreve na pasta dela. No Operador, a pasta do usuário. O coletor de registros
@@ -36,7 +36,7 @@ pub fn escreve(quem: &str, texto: &str) {
     let agora = Local::now();
     // Um posto (dois atendimentos na mesma Estação) escreve no diário do IZIDESK principal.
     let mut pasta = crate::izidesk_posto::pasta_de_registros_principal();
-    pasta.push("diario");
+    pasta.push("Diário");
     if std::fs::create_dir_all(&pasta).is_err() {
         return;
     }

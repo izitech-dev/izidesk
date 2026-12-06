@@ -36,6 +36,11 @@ echo "   servidor = $RENDEZVOUS_SERVER"
 #    atualização no site deles e passa a usar o link <app>://).
 sed -i "s/RwLock::new(\"RustDesk\".to_owned())/RwLock::new(\"${APP_NAME}\".to_owned())/" "$CFG"
 
+# 1b) A pasta dos registros: "Registros" no lugar de "log" (pedido do dono em 06/12/2026: as
+#     pastas com nome profissional). As subpastas em português saem do IZIDESK
+#     (src/izidesk.rs, pasta_de_registro); a pasta antiga "log" passa para "Registros\Antigos".
+sed -i 's|            path.push("log");|            path.push("Registros");|' "$CFG"
+
 # 2) Servidor de rendezvous embutido.
 sed -i "s|pub const RENDEZVOUS_SERVERS: &\[&str\] = &\[\"[^\"]*\"\];|pub const RENDEZVOUS_SERVERS: \&[\&str] = \&[\"${RENDEZVOUS_SERVER}\"];|" "$CFG"
 
@@ -76,6 +81,7 @@ fi
 echo "== Resultado =="
 grep -n "set(BINARY_NAME" "$CMAKE" 2>/dev/null | head -1
 grep -n 'RwLock::new("'"${APP_NAME}"'".to_owned())' "$CFG" || { echo "FALHOU: APP_NAME"; exit 1; }
+grep -n 'path.push("Registros");' "$CFG" || { echo "FALHOU: pasta dos registros"; exit 1; }
 grep -n "RENDEZVOUS_SERVERS:" "$CFG" | head -1
 grep -n "RS_PUB_KEY:" "$CFG" | head -1
 echo "== Marca aplicada com sucesso =="

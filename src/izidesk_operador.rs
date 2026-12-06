@@ -305,6 +305,16 @@ static OFERTA_DO_OPERADOR: std::sync::Mutex<Option<(String, u64, String, String)
 static ANDAMENTO: std::sync::Mutex<(String, u64, u64, String)> =
     std::sync::Mutex::new((String::new(), 0, 0, String::new()));
 
+/// O técnico clicou em Cancelar durante o download: nada é trocado.
+static CANCELA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+const CANCELADA: &str = "cancelada";
+
+/// Cancela o download em andamento (o arquivo pela metade é apagado; o Operador não muda).
+pub fn cancela_atualizacao() -> String {
+    CANCELA.store(true, std::sync::atomic::Ordering::SeqCst);
+    "ok".to_owned()
+}
+
 fn anda(fase: &str, baixado: u64, total: u64, erro: &str) {
     if let Ok(mut a) = ANDAMENTO.lock() {
         *a = (fase.to_owned(), baixado, total, erro.to_owned());
@@ -333,17 +343,27 @@ fn pacote() -> Option<std::path::PathBuf> {
 /// Começa a atualização (o clique do técnico). Devolve "ok" ou a frase do erro.
 pub fn comeca_atualizacao() -> String {
     let fase = ANDAMENTO.lock().map(|a| a.0.clone()).unwrap_or_default();
-    if fase == "baixando" || fase == "conferindo" {
+    // Em andamento, ou já trocado (falta só reabrir): não começa outra.
+    if fase == "baixando" || fase == "conferindo" || fase == "pronta" {
         return "ok".to_owned();
     }
     let Some(oferta) = OFERTA_DO_OPERADOR.lock().ok().and_then(|o| o.clone()) else {
         return "Não há versão nova do IZIDESK Operador agora.".to_owned();
     };
+    CANCELA.store(false, std::sync::atomic::Ordering::SeqCst);
     anda("baixando", 0, oferta.1, "");
     std::thread::spawn(move || {
         if let Err(erro) = baixa_e_troca(&oferta.0, oferta.1, &oferta.2, &oferta.3) {
-            crate::izidesk_diario::operador(&format!("atualização para a {}: {erro}", oferta.0));
-            anda("erro", 0, oferta.1, &erro);
+            if erro == CANCELADA {
+                crate::izidesk_diario::operador(&format!(
+                    "atualização para a {}: cancelada pelo técnico",
+                    oferta.0
+                ));
+                anda("", 0, 0, "");
+            } else {
+                crate::izidesk_diario::operador(&format!("atualização para a {}: {erro}", oferta.0));
+                anda("erro", 0, oferta.1, &erro);
+            }
         }
     });
     "ok".to_owned()
@@ -403,6 +423,9 @@ fn baixa_e_troca(versao_nova: &str, bytes: u64, sha256: &str, assinatura: &str) 
         let mut total: u64 = 0;
         let mut buf = vec![0u8; 64 * 1024];
         loop {
+            if CANCELA.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(CANCELADA.to_owned());
+            }
             let n = resposta
                 .read(&mut buf)
                 .map_err(|_| "O download caiu. Tente de novo.".to_owned())?;

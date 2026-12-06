@@ -131,6 +131,102 @@ pub fn versao_completa() -> String {
     format!("{maior}.{menor}.{correcao}.{n}")
 }
 
+/// A subpasta de registro de cada parte do programa, dentro de "Registros" (pedido do dono em
+/// 06/12/2026: as pastas com nome profissional, em português). Cada processo grava na sua: dois
+/// processos nunca dividem o mesmo arquivo de registro. [nome_tecnico] é o primeiro argumento
+/// sem os "--" ("" na janela).
+pub fn pasta_de_registro(nome_tecnico: &str) -> String {
+    let instalacao = |etapa: &str| format!("Instalação\\{etapa}");
+    match nome_tecnico {
+        "" | "flutter_ffi" => "Janela".to_owned(),
+        "service" => "Serviço".to_owned(),
+        "server" => "Atendimento".to_owned(),
+        "cm" => "Cartão".to_owned(),
+        "tray" => "Bandeja".to_owned(),
+        "install" => instalacao("Instalar"),
+        "silent-install" => instalacao("Instalar sem janela"),
+        "uninstall" => instalacao("Desinstalar"),
+        "update" => instalacao("Atualizar"),
+        "izidesk-aplica" => instalacao("Atualização automática"),
+        "izidesk-vigia" => instalacao("Vigia da atualização"),
+        "izidesk-instala-pelo-suporte" => instalacao("Instalar pelo suporte"),
+        "import-config" => instalacao("Importar configuração"),
+        "install-service" => instalacao("Instalar o serviço"),
+        "uninstall-service" => instalacao("Desinstalar o serviço"),
+        "after-install" => instalacao("Depois de instalar"),
+        "before-uninstall" => instalacao("Antes de desinstalar"),
+        outro => {
+            // As técnicas (placa de vídeo, serviço portátil, drivers): o nome dela, sem sinal que
+            // o Windows não aceita numa pasta.
+            let limpo: String = outro
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' })
+                .take(40)
+                .collect();
+            format!("Sistema\\{limpo}")
+        }
+    }
+}
+
+/// Até a 2.0.0.27 os registros ficavam em "log", com os nomes técnicos do motor. Na primeira
+/// abertura da versão nova, a pasta antiga passa inteira para "Registros\Antigos"; ela sai sozinha
+/// 14 dias depois da última mudança. Se algum programa ainda segurar arquivos nela, fica para a
+/// próxima abertura.
+#[cfg(windows)]
+pub fn muda_registros_antigos() {
+    let nova = hbb_common::config::Config::log_path();
+    // Sem a pasta nova (compilado sem a marca), não há o que mudar.
+    if nova.file_name().map_or(true, |n| n == "log") {
+        return;
+    }
+    let Some(app) = nova.parent() else {
+        return;
+    };
+    let antiga = app.join("log");
+    let antigos = nova.join("Antigos");
+    if antiga.is_dir() && !antigos.exists() && std::fs::create_dir_all(&nova).is_ok() {
+        let _ = std::fs::rename(&antiga, &antigos);
+    }
+    let vencida = std::fs::metadata(&antigos)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|quando| quando.elapsed().ok())
+        .map_or(false, |idade| idade > std::time::Duration::from_secs(14 * 24 * 3600));
+    if vencida {
+        let _ = std::fs::remove_dir_all(&antigos);
+    }
+}
+
+/// O Windows não muda a grafia de uma pasta que já existe: pedir "IZIDESK-Posto1" acha a
+/// "IZIDESK-posto1" e a deixa como está. A que existe com outra grafia é renomeada aqui; se algum
+/// programa segurar arquivos nela, fica para a próxima (o caminho vale do mesmo jeito).
+#[cfg(windows)]
+pub fn acerta_a_grafia(pasta: &std::path::Path) {
+    let (Some(pai), Some(nome)) = (pasta.parent(), pasta.file_name().and_then(|n| n.to_str())) else {
+        return;
+    };
+    let Ok(entradas) = std::fs::read_dir(pai) else {
+        return;
+    };
+    for entrada in entradas.flatten() {
+        let atual = entrada.file_name();
+        let Some(atual) = atual.to_str() else {
+            continue;
+        };
+        if atual != nome && atual.eq_ignore_ascii_case(nome) {
+            if std::fs::rename(entrada.path(), pasta).is_err() {
+                let passagem = pai.join(format!("{nome}.renomeando"));
+                if std::fs::rename(entrada.path(), &passagem).is_ok()
+                    && std::fs::rename(&passagem, pasta).is_err()
+                {
+                    let _ = std::fs::rename(&passagem, entrada.path());
+                }
+            }
+            return;
+        }
+    }
+}
+
 /// A versão do IZIDESK que as pessoas veem: nas Propriedades do arquivo e no Painel de Controle.
 /// O motor tem a versão dele (`crate::VERSION`), que os dois programas usam para saber o que o
 /// outro lado suporta. Essa não muda, e por isso não é ela que vai para a tela.

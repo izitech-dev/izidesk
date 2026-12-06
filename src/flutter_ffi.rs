@@ -81,6 +81,10 @@ fn initialize(app_dir: &str, custom_client_config: &str) {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         // core_main's init_log does not work for flutter since it is only applied to its load_library in main.c
+        // IZIDESK (06/12/2026): a janela grava em "Registros\Janela".
+        #[cfg(windows)]
+        hbb_common::init_log(false, &crate::izidesk::pasta_de_registro("flutter_ffi"));
+        #[cfg(not(windows))]
         hbb_common::init_log(false, "flutter_ffi");
     }
 }
@@ -2852,6 +2856,9 @@ pub fn main_get_common(key: String) -> String {
                 }
                 if key == "izidesk-operador-atualizacao" {
                     return crate::izidesk_operador::situacao_da_atualizacao();
+                }
+                if key == "izidesk-operador-cancela" {
+                    return crate::izidesk_operador::cancela_atualizacao();
                 }
                 if key == "izidesk-operador-reabre" {
                     return crate::izidesk_operador::reabre();

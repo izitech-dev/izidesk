@@ -188,6 +188,13 @@ pub fn core_main() -> Option<CoreMainAction> {
             log_name = name;
         }
     }
+    // IZIDESK (06/12/2026): "Registros", com uma subpasta em português por parte do programa; a
+    // pasta antiga "log" vai para "Registros\Antigos".
+    #[cfg(windows)]
+    {
+        crate::izidesk::muda_registros_antigos();
+        log_name = crate::izidesk::pasta_de_registro(&log_name);
+    }
     hbb_common::init_log(false, &log_name);
 
     // linux uni (url) go here.
