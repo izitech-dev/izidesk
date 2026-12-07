@@ -83,6 +83,9 @@ const ARQUIVOS_ESSENCIAIS: [&str; 3] = ["librustdesk.dll", "flutter_windows.dll"
 const TAMANHO_MAXIMO: u64 = 300 * 1024 * 1024;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const DETACHED_PROCESS: u32 = 0x0000_0008;
+/// Uma pasta de trabalho de pedido (`.atualizacao\<pedido>`) mais velha que isto não está em uso:
+/// nenhum pedido dura tanto (a janela desiste em 5 minutos).
+const PEDIDO_ESQUECIDO: Duration = Duration::from_secs(60 * 60);
 
 // ---------------------------------------------------------------- o motivo em português
 
@@ -457,6 +460,7 @@ pub fn instala_pelo_argumento(args: &[String]) {
         let _vez = izidesk_trava_da_instalacao(120_000).ok_or_else(|| {
             "Outra instalação do IZIDESK Operador está em andamento neste computador.".to_owned()
         })?;
+        tira_pedidos_esquecidos(origem.as_deref().and_then(pasta_do_pedido).as_deref());
         // Na atualização, espera quem preparou a versão nova fechar (ele roda da pasta instalada).
         // Na instalação pelo portátil, não: a janela que pediu continua aberta, acompanhando.
         if atualiza && !espera_o_processo(pid, Duration::from_secs(60)) {
@@ -550,6 +554,43 @@ fn pasta_de_trabalho(pedido: &str) -> Option<PathBuf> {
     let (pasta, _) = pasta_e_exe()?;
     let area = vizinha(&pasta, "atualizacao");
     (eh_numero(pedido) && confere_a_pasta(&area).is_ok()).then(|| area.join(pedido.to_lowercase()))
+}
+
+/// As pastas de trabalho de pedidos antigos, que uma limpeza anterior não tirou (o 2.0.0.33
+/// deixava a da atualização inteira: o PowerShell da limpeza não subia). Saem com a vez da
+/// instalação. A deste pedido [meu] e as recentes (outro pedido em andamento) ficam.
+fn tira_pedidos_esquecidos(meu: Option<&Path>) {
+    let Some((pasta, _)) = pasta_e_exe() else {
+        return;
+    };
+    let area = vizinha(&pasta, "atualizacao");
+    if confere_a_pasta(&area).is_err() {
+        return;
+    }
+    let Ok(lista) = std::fs::read_dir(&area) else {
+        return;
+    };
+    for item in lista.flatten() {
+        let caminho = item.path();
+        if !eh_numero(&item.file_name().to_string_lossy()) || meu.is_some_and(|m| mesmo_caminho(m, &caminho)) {
+            continue;
+        }
+        // Só pasta de verdade (nunca um atalho de pasta, que levaria a outro lugar).
+        let Ok(dados) = std::fs::symlink_metadata(&caminho) else {
+            continue;
+        };
+        if !dados.is_dir() || dados.file_type().is_symlink() {
+            continue;
+        }
+        let idade = dados
+            .created()
+            .or_else(|_| dados.modified())
+            .ok()
+            .and_then(|quando| quando.elapsed().ok());
+        if idade.is_some_and(|i| i > PEDIDO_ESQUECIDO) && std::fs::remove_dir_all(&caminho).is_ok() {
+            crate::izidesk_diario::operador("instalação: saiu a pasta de trabalho de uma atualização anterior");
+        }
+    }
 }
 
 /// A pasta do pedido de onde este programa roda, se ele roda de `.atualizacao\<pedido>\programa`.
@@ -902,18 +943,27 @@ fn abre_com_a_conta_do_tecnico(exe: &Path) {
 }
 
 /// Um comando do PowerShell do sistema (pelo caminho inteiro), sem janela. [espera]: espera ele
-/// terminar.
+/// terminar. Sem espera, ele continua depois que este programa fecha (é para isso que serve).
+///
+/// NUNCA `DETACHED_PROCESS` aqui (Teste 10, 07/12/2026): o PowerShell aberto sem console sai na
+/// hora, com código 0 e sem rodar nada. Medido num Windows Server; foi por isso que a atualização
+/// deixou a `.atualizacao` inteira. Só `CREATE_NO_WINDOW`: um console escondido, e o processo
+/// segue vivo depois que o pai fecha (também medido).
 fn roda_powershell(script: &str, espera: bool) {
     let utf16: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
     let mut comando = Command::new(pasta_do_sistema().join(r"WindowsPowerShell\v1.0\powershell.exe"));
     comando
         .args(["-NoProfile", "-NonInteractive", "-EncodedCommand"])
         .arg(crate::common::encode64(utf16))
-        .current_dir(pasta_do_sistema());
+        .current_dir(pasta_do_sistema())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
     if espera {
-        let _ = comando.creation_flags(CREATE_NO_WINDOW).status();
-    } else {
-        let _ = comando.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS).spawn();
+        let _ = comando.status();
+    } else if let Err(e) = comando.spawn() {
+        crate::izidesk_diario::operador(&format!("limpeza: o PowerShell não abriu ({})", causa(&e)));
     }
 }
 
