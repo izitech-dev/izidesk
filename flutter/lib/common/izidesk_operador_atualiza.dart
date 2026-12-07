@@ -197,7 +197,7 @@ class _BotaoInstalar extends StatelessWidget {
       message: 'Instalar neste computador: só o instalado recebe as atualizações',
       waitDuration: const Duration(milliseconds: 350),
       child: IzSobre(
-        aoTocar: () => izideskAbreInstalar(sessoesAbertas()),
+        aoTocar: () => izideskAbreInstalarOOperador(sessoesAbertas()),
         builder: (sobre) => Container(
           height: 36,
           padding: const EdgeInsets.only(left: 11, right: 14),
@@ -306,9 +306,20 @@ void izideskAbreAtualizar(IzVersaoNova nova, List<String> daJanela) {
     gravando = [for (final s in lista) if (s.gravando) s.rotulo];
   }
 
-  // O pacote baixado e conferido abre como administrador (o Windows pede a permissão), espera
-  // este programa fechar e instala.
+  // O pacote baixado e conferido vai para o Operador instalado, que abre como administrador (o
+  // Windows pede a permissão), espera este programa fechar e instala.
   Future<void> instala() async {
+    // De novo, antes de fechar (auditoria, 07/12/2026): o download leva tempo, e nele pode ter
+    // começado uma sessão ou uma gravação que a pergunta não mostrou. Volta à pergunta; o pacote
+    // continua pronto, e o Atualizar segue dali.
+    final avisadas = List<String>.from(sessoes);
+    await atualizaSessoes();
+    if (encerrada) return;
+    if (gravando.isNotEmpty || sessoes.any((s) => !avisadas.contains(s))) {
+      fase = _Fase.pergunta;
+      desenha();
+      return;
+    }
     fase = _Fase.instalando;
     desenha();
     String r;
@@ -405,7 +416,12 @@ void izideskAbreAtualizar(IzVersaoNova nova, List<String> daJanela) {
     } catch (_) {
       r = 'O Operador não conseguiu começar a atualização.';
     }
-    if (encerrada) return;
+    if (encerrada) {
+      // A janela fechou (o Cancelar) antes de o download começar de fato: ele não segue
+      // escondido.
+      if (r == 'ok') bind.mainGetCommon(key: 'izidesk-operador-cancela').catchError((_) => '');
+      return;
+    }
     if (r != 'ok') {
       fase = _Fase.erro;
       erro = r;
@@ -548,10 +564,11 @@ String _comPonto(String texto, String seVazio) {
 
 // ---------------------------------------------------------------- a janela de instalação
 
-enum _FaseDaInstalacao { pergunta, instalando, abrindo, erro }
+/// [naoAbriu]: instalado, mas o instalado não abriu agora (nada a refazer: só abrir de novo).
+enum _FaseDaInstalacao { pergunta, instalando, abrindo, erro, naoAbriu }
 
 /// Abre a janela de instalação (o clique no botão Instalar do portátil).
-void izideskAbreInstalar(List<String> daJanela) {
+void izideskAbreInstalarOOperador(List<String> daJanela) {
   var fase = _FaseDaInstalacao.pergunta;
   var etapa = 0;
   var erro = '';
@@ -590,10 +607,11 @@ void izideskAbreInstalar(List<String> daJanela) {
     try {
       r = await bind.mainGetCommon(key: 'izidesk-operador-abre-instalado');
     } catch (_) {
-      r = 'O IZIDESK Operador instalado não abriu. Abra pelo atalho da Área de Trabalho.';
+      r = 'O IZIDESK Operador foi instalado, mas não abriu agora. Abra-o pelo menu Iniciar.';
     }
     if (r != 'ok') {
-      fase = _FaseDaInstalacao.erro;
+      // A instalação está feita: o erro não é "nada foi instalado", e o Tentar só abre de novo.
+      fase = _FaseDaInstalacao.naoAbriu;
       erro = r;
       desenha();
       return;
@@ -617,6 +635,12 @@ void izideskAbreInstalar(List<String> daJanela) {
           para();
           fase = _FaseDaInstalacao.erro;
           erro = (s['erro'] ?? '').toString();
+          break;
+        case '':
+          // O motor perdeu a instalação de vista: a janela não fica esperando para sempre.
+          para();
+          fase = _FaseDaInstalacao.erro;
+          erro = 'A instalação parou sem responder.';
           break;
         default:
           // 1 e 2: copiando; 3: os atalhos (a permissão já foi dada).
@@ -687,6 +711,16 @@ void izideskAbreInstalar(List<String> daJanela) {
       close();
     }
 
+    // Instalado, mas o instalado não abriu: abrir de novo, ou fechar este portátil.
+    void tentaAbrir() {
+      if (fase == _FaseDaInstalacao.naoAbriu) abreOInstalado();
+    }
+
+    void fechaEste() {
+      fecha();
+      _fechaDeVez();
+    }
+
     const passos = [
       'Pedir a permissão do Windows',
       'Copiar os arquivos',
@@ -731,6 +765,18 @@ void izideskAbreInstalar(List<String> daJanela) {
                 fino: 'O motivo fica no diário do Operador. Se acontecer de novo, fale com a IZITECH.',
                 aoFechar: fecha,
                 aoTentar: comeca);
+        break;
+      case _FaseDaInstalacao.naoAbriu:
+        aoConfirmar = tentaAbrir;
+        aoCancelar = fechaEste;
+        cartao = _erro(c,
+            titulo: 'O Operador foi instalado, mas não abriu',
+            texto: _comPonto(erro, 'O IZIDESK Operador instalado não abriu agora.'),
+            fino: 'A instalação está feita. Daqui em diante, use o IZIDESK Operador do menu Iniciar.',
+            fechar: 'Fechar este Operador',
+            tentar: 'Tentar abrir de novo',
+            aoFechar: fechaEste,
+            aoTentar: tentaAbrir);
         break;
     }
     return IzDialogo(
@@ -1196,6 +1242,8 @@ Widget _erro(IzCores c,
     {required String titulo,
     required String texto,
     String? fino,
+    String fechar = 'Fechar',
+    String tentar = 'Tentar de novo',
     required VoidCallback aoFechar,
     VoidCallback? aoTentar}) {
   return _caixa(
@@ -1211,9 +1259,9 @@ Widget _erro(IzCores c,
             child: Text(fino, style: izTexto(12.2, c.apagado, lh: 17)),
           ),
         _botoes(c, [
-          izBotao(c, 'Fechar', aoTocar: aoFechar),
+          izBotao(c, fechar, aoTocar: aoFechar),
           if (aoTentar != null)
-            izBotao(c, 'Tentar de novo', aoTocar: aoTentar, tipo: IzTipoDeBotao.principal, icone: 'tentarDeNovo'),
+            izBotao(c, tentar, aoTocar: aoTentar, tipo: IzTipoDeBotao.principal, icone: 'tentarDeNovo'),
         ]),
       ],
     ),

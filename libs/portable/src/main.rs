@@ -23,6 +23,10 @@ const APP_PREFIX: &str = "rustdesk";
 const VERIFIED_UPDATE_FILE_PREFIX: &str = "rustdesk-verified-";
 const APPNAME_RUNTIME_ENV_KEY: &str = "RUSTDESK_APPNAME";
 const IZIDESK_PACOTE_ENV_KEY: &str = "IZIDESK_PACOTE";
+/// IZIDESK: o Operador portátil que está se atualizando abre o pacote novo com isto e o pid dele.
+const ARG_ESPERA: &str = "--izidesk-espera";
+/// IZIDESK: só descompactar na pasta dada (o Operador instalado, como administrador, pede).
+const ARG_EXTRAI: &str = "--izidesk-extrai";
 #[cfg(windows)]
 const SET_FOREGROUND_WINDOW_ENV_KEY: &str = "SET_FOREGROUND_WINDOW";
 
@@ -200,13 +204,46 @@ fn remove_dropped_package_files(dir: &Path, current: &[String]) -> Vec<String> {
     remove_dropped_package_files_with(dir, current, |path| std::fs::remove_file(path))
 }
 
+/// IZIDESK (07/12/2026): por que o programa não abriu. O motivo é uma frase (vai para a marca que
+/// o Operador instalado mostra ao abrir); o que fazer completa o aviso na tela.
+struct NaoAbriu {
+    motivo: String,
+    o_que_fazer: &'static str,
+}
+
+/// O arquivo está preso por outro programa (o anterior ainda aberto): vale esperar e tentar de
+/// novo. 32 e 33: em uso; 5: acesso negado num arquivo que já existe (um programa rodando).
+fn esta_preso(erro: &std::io::Error, arquivo: &Path) -> bool {
+    match erro.raw_os_error() {
+        Some(32) | Some(33) => true,
+        Some(5) => arquivo.exists(),
+        _ => false,
+    }
+}
+
+/// A causa de um erro ao gravar, em português (o texto do Windows viria em inglês).
+fn causa(erro: &std::io::Error) -> String {
+    match erro.raw_os_error() {
+        Some(32) | Some(33) => "o arquivo está em uso".to_owned(),
+        Some(5) => "acesso negado".to_owned(),
+        Some(39) | Some(112) => "o disco está cheio".to_owned(),
+        Some(225) | Some(226) => "o antivírus bloqueou o arquivo".to_owned(),
+        Some(n) => format!("código {n} do Windows"),
+        None if erro.kind() == std::io::ErrorKind::InvalidData => {
+            "o arquivo baixado está danificado".to_owned()
+        }
+        None => "falha ao gravar".to_owned(),
+    }
+}
+
 fn setup(
     reader: BinaryReader,
     dir: Option<PathBuf>,
     clear: bool,
     _args: &Vec<String>,
     _ui: &mut bool,
-) -> Option<PathBuf> {
+) -> Result<PathBuf, NaoAbriu> {
+    let nome = nome_exibido(&reader.exe);
     let dir = if let Some(dir) = dir {
         dir
     } else {
@@ -217,54 +254,115 @@ fn setup(
             dir
         } else {
             eprintln!("not found data local dir");
-            return None;
+            return Err(NaoAbriu {
+                motivo: "Não deu para achar a pasta de dados da conta do Windows.".to_owned(),
+                o_que_fazer: "Abra de novo; se repetir, fale com a IZITECH.",
+            });
         }
     };
 
     let mut ts = 0;
+    // IZIDESK (07/12/2026): se a limpeza não terminou (um arquivo preso que o pacote novo não
+    // traz), a marca vai com o número 0, e a próxima abertura limpa de novo. Antes, o arquivo
+    // velho ficava para sempre: a marca já batia com a versão.
+    let mut limpeza_incompleta = false;
     if clear || !is_timestamp_matches(&dir, &mut ts) {
         #[cfg(windows)]
-        if _args.is_empty() {
+        if _args.is_empty() || INTERATIVO.load(std::sync::atomic::Ordering::SeqCst) {
             *_ui = true;
-            // IZIDESK: a tela de abertura de cada programa (o Operador tem o nome dele).
-            ui::setup(reader.exe.to_lowercase().contains("operador"));
+            // IZIDESK: a tela de abertura de cada programa (o Operador tem o nome dele). Também
+            // na atualização do Operador instalado, que antes passava sem nada na tela.
+            ui::setup(eh_o_operador(&reader.exe));
         }
-        std::fs::remove_dir_all(&dir).ok();
+        limpeza_incompleta = std::fs::remove_dir_all(&dir).is_err() && dir.exists();
     }
     let mut metadata_paths = reader.package_paths.clone();
     metadata_paths.extend(remove_dropped_package_files(&dir, &reader.package_paths));
     // IZIDESK (07/12/2026): cada arquivo tem de ficar certo. Um arquivo preso (o programa anterior
-    // ainda aberto) ganha até 10 segundos; continuando preso, nada abre e a marca da versão NÃO é
-    // gravada: abrir de novo, com o anterior fechado, termina o trabalho. Antes, o erro era
-    // ignorado e a marca gravada mesmo assim: a pasta dizia "versão nova" com arquivos da antiga.
+    // ainda aberto) ganha até 10 segundos, tentando de novo só os que faltam; continuando preso,
+    // ou com outro erro (antivírus, disco cheio, pacote danificado), nada abre e a marca da versão
+    // NÃO é gravada: abrir de novo termina o trabalho. Antes, o erro era ignorado e a marca
+    // gravada mesmo assim: a pasta dizia "versão nova" com arquivos da antiga.
     let inicio = std::time::Instant::now();
+    let mut pendentes: Vec<&bin_reader::BinaryData> = reader.files.iter().collect();
     loop {
-        let certos = reader
-            .files
-            .iter()
-            .fold(true, |certos, file| file.write_to_file(&dir) && certos);
-        if certos {
+        let mut falhas = Vec::new();
+        for arquivo in pendentes {
+            if let Err(erro) = arquivo.write_to_file(&dir) {
+                falhas.push((arquivo, erro));
+            }
+        }
+        if falhas.is_empty() {
             break;
         }
-        if inicio.elapsed() > std::time::Duration::from_secs(10) {
-            eprintln!("some files are still locked; not starting");
-            #[cfg(windows)]
-            if INTERATIVO.load(std::sync::atomic::Ordering::SeqCst) {
-                win::avisa(&format!(
-                    "O {} anterior ainda está aberto e segura os arquivos do programa. Feche-o (confira no Gerenciador de Tarefas) e abra de novo.",
-                    nome_exibido(&reader.exe)
-                ));
+        let todos_presos = falhas
+            .iter()
+            .all(|(arquivo, erro)| esta_preso(erro, &dir.join(&arquivo.path)));
+        if !todos_presos || inicio.elapsed() > std::time::Duration::from_secs(10) {
+            eprintln!("{} file(s) could not be written; not starting", falhas.len());
+            if todos_presos {
+                return Err(NaoAbriu {
+                    motivo: format!(
+                        "O {nome} anterior ainda está aberto e segura os arquivos do programa."
+                    ),
+                    o_que_fazer: "Feche-o (confira no Gerenciador de Tarefas) e abra de novo.",
+                });
             }
-            return None;
+            // O primeiro erro que não é de arquivo preso: é ele que explica.
+            let (arquivo, erro) = falhas
+                .iter()
+                .find(|(arquivo, erro)| !esta_preso(erro, &dir.join(&arquivo.path)))
+                .unwrap_or(&falhas[0]);
+            let nome_do_arquivo = Path::new(&arquivo.path.replace('\\', "/"))
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| arquivo.path.clone());
+            return Err(NaoAbriu {
+                motivo: format!(
+                    "Não deu para gravar o arquivo {nome_do_arquivo} do {nome} ({}).",
+                    causa(erro)
+                ),
+                o_que_fazer: "Confira o antivírus e o espaço no disco e abra de novo.",
+            });
         }
+        pendentes = falhas.into_iter().map(|(arquivo, _)| arquivo).collect();
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
-    write_meta(&dir, ts, &metadata_paths);
+    write_meta(
+        &dir,
+        if limpeza_incompleta { 0 } else { ts },
+        &metadata_paths,
+    );
+    // IZIDESK (07/12/2026, auditoria): o Operador só controla outros computadores; a cópia do
+    // RuntimeBroker (o modo de privacidade de quem é controlado) não serve a ele. Rodando como
+    // administrador na atualização, o taskkill dela derrubaria o modo de privacidade de um
+    // IZIDESK Cliente no mesmo computador.
     #[cfg(windows)]
-    win::copy_runtime_broker(&dir);
+    if !eh_o_operador(&reader.exe) {
+        win::copy_runtime_broker(&dir);
+    }
     #[cfg(linux)]
     reader.configure_permission(&dir);
-    Some(dir.join(&reader.exe))
+    Ok(dir.join(&reader.exe))
+}
+
+/// O pacote é o do IZIDESK Operador (a tela de abertura dele tem o nome dele).
+fn eh_o_operador(exe: &str) -> bool {
+    exe.to_lowercase().contains("operador")
+}
+
+/// IZIDESK (07/12/2026): o programa não abriu. Avisa na tela (se houver alguém para ler) e sai com
+/// erro (código diferente de 0). A linha "IZIDESK-MOTIVO" é lida pelo Operador instalado que pediu
+/// a descompactação (`--izidesk-extrai`), para contar o motivo ao técnico.
+fn nao_abriu(falha: NaoAbriu, avisar: bool) -> Result<(), String> {
+    eprintln!("IZIDESK-MOTIVO: {}", falha.motivo);
+    #[cfg(windows)]
+    if avisar {
+        win::avisa(&format!("{} {}", falha.motivo, falha.o_que_fazer));
+    }
+    #[cfg(not(windows))]
+    let _ = avisar;
+    Err(falha.motivo)
 }
 
 fn use_null_stdio() -> bool {
@@ -358,28 +456,58 @@ fn main() -> Result<(), String> {
         }
         i += 1;
     }
-    // IZIDESK: aberto pela pessoa (sem argumentos) ou pelo Operador que está se atualizando: os
-    // avisos podem aparecer na tela.
+    // IZIDESK: aberto pela pessoa (sem argumentos), pelo Operador portátil que está se atualizando
+    // ou pelo Operador instalado que descompacta a versão nova: há alguém olhando a tela.
+    let primeiro = args.first().cloned().unwrap_or_default();
     INTERATIVO.store(
-        args.is_empty() || args.first().map_or(false, |a| a == "--izidesk-espera"),
+        args.is_empty() || primeiro == ARG_ESPERA || primeiro == ARG_EXTRAI,
         std::sync::atomic::Ordering::SeqCst,
     );
-    // IZIDESK (amostras operador-atualiza-v1 e operador-instalado-v1): o Operador que está se
-    // atualizando abre esta versão com "--izidesk-espera <pid>" e fecha. Espera ele fechar (até
-    // 60 s) antes de descompactar. Passou do prazo, não abre nada (ele ainda estaria usando os
-    // arquivos) e avisa. O argumento não vai adiante.
+    let reader = BinaryReader::new()?;
+    // IZIDESK (07/12/2026, auditoria do Operador instalado): `--izidesk-extrai <pasta>` só
+    // descompacta naquela pasta (limpa antes) e sai, sem abrir nada. É o Operador instalado, como
+    // administrador, que pede: a pasta é dele (em Arquivos de Programas), e nada roda como
+    // administrador a partir de uma pasta que o usuário muda. O motivo de uma falha vai na saída
+    // de erro, para o Operador contar ao técnico.
+    if primeiro == ARG_EXTRAI {
+        let Some(pasta) = args
+            .get(1)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+        else {
+            return nao_abriu(
+                NaoAbriu {
+                    motivo: "A pasta da versão nova não foi informada.".to_owned(),
+                    o_que_fazer: "",
+                },
+                false,
+            );
+        };
+        let mut ui = false;
+        return match setup(reader, Some(pasta), true, &args, &mut ui) {
+            Ok(_) => Ok(()),
+            Err(falha) => nao_abriu(falha, false),
+        };
+    }
+    // IZIDESK (amostras operador-atualiza-v1 e operador-instalado-v1): o Operador portátil que está
+    // se atualizando abre esta versão com "--izidesk-espera <pid>" e fecha. Espera ele fechar (até
+    // 60 s) antes de descompactar, já com a tela de abertura. Passou do prazo, não abre nada (ele
+    // ainda estaria usando os arquivos) e avisa. O argumento não vai adiante.
     #[cfg(windows)]
-    if args.first().map_or(false, |a| a == "--izidesk-espera") {
+    if primeiro == ARG_ESPERA {
         let pid = args.get(1).and_then(|p| p.trim().parse::<u32>().ok());
         let fim = args.len().min(2);
         args.drain(..fim);
         if let Some(pid) = pid {
+            ui::setup(eh_o_operador(&reader.exe));
             if !win::espera_o_processo(pid, std::time::Duration::from_secs(60)) {
-                win::avisa(&format!(
-                    "O {} anterior não fechou a tempo. Feche-o (confira no Gerenciador de Tarefas) e abra de novo.",
-                    nome_exibido(&arg_exe)
-                ));
-                return Ok(());
+                return nao_abriu(
+                    NaoAbriu {
+                        motivo: format!("O {} anterior não fechou a tempo.", nome_exibido(&reader.exe)),
+                        o_que_fazer: "Feche-o (confira no Gerenciador de Tarefas) e abra de novo.",
+                    },
+                    true,
+                );
             }
         }
     }
@@ -397,22 +525,24 @@ fn main() -> Result<(), String> {
     }
 
     let mut ui = false;
-    let reader = BinaryReader::new()?;
-    if let Some(exe) = setup(
+    match setup(
         reader,
         None,
         click_setup || args.contains(&"--silent-install".to_owned()),
         &args,
         &mut ui,
     ) {
-        if click_setup {
-            args = vec!["--install".to_owned()];
-        } else if quick_support {
-            args = vec!["--quick_support".to_owned()];
+        Ok(exe) => {
+            if click_setup {
+                args = vec!["--install".to_owned()];
+            } else if quick_support {
+                args = vec!["--quick_support".to_owned()];
+            }
+            execute(exe, args, ui);
+            Ok(())
         }
-        execute(exe, args, ui);
+        Err(falha) => nao_abriu(falha, true),
     }
-    Ok(())
 }
 
 #[cfg(windows)]
@@ -450,12 +580,36 @@ mod win {
         .map_err(std::io::Error::other)
     }
 
-    /// IZIDESK: um aviso na tela, com o nome do programa no título.
+    /// IZIDESK: um aviso na tela, com o nome do programa no título. Só quando há alguém olhando: a
+    /// pessoa abriu o programa, e ele não roda pelo sistema (na sessão 0, de serviços, a janela
+    /// ficaria esperando um clique que ninguém dá). A tela de abertura sai antes: ela fica por
+    /// cima de tudo e esconderia o aviso.
     pub(super) fn avisa(texto: &str) {
-        use winapi::um::winuser::{MessageBoxW, MB_ICONWARNING, MB_OK};
+        use winapi::um::winuser::{
+            MessageBoxW, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_TOPMOST,
+        };
+        if !super::INTERATIVO.load(std::sync::atomic::Ordering::SeqCst) || na_sessao_dos_servicos()
+        {
+            return;
+        }
+        super::ui::fecha();
         let largo = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
         let (t, c) = (largo(texto), largo("IZIDESK"));
-        unsafe { MessageBoxW(std::ptr::null_mut(), t.as_ptr(), c.as_ptr(), MB_OK | MB_ICONWARNING) };
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                t.as_ptr(),
+                c.as_ptr(),
+                MB_OK | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND,
+            )
+        };
+    }
+
+    /// Este processo roda na sessão 0 (a dos serviços e do sistema), onde ninguém vê a tela.
+    fn na_sessao_dos_servicos() -> bool {
+        use winapi::um::processthreadsapi::{GetCurrentProcessId, ProcessIdToSessionId};
+        let mut sessao: u32 = 0;
+        unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut sessao) != 0 && sessao == 0 }
     }
 
     /// IZIDESK: espera o processo [pid] fechar, até [prazo]. Devolve false se ele seguir vivo.
@@ -500,7 +654,10 @@ mod win {
                 }
             }
         }
-        let _allow_err = Command::new("taskkill")
+        // IZIDESK: pelo caminho inteiro (sem caminho, o Windows procuraria primeiro na pasta deste
+        // programa, onde outro "taskkill.exe" poderia ter sido posto).
+        let raiz = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_owned());
+        let _allow_err = Command::new(Path::new(&raiz).join("System32").join("taskkill.exe"))
             .args(&["/F", "/IM", "RuntimeBroker_rustdesk.exe"])
             .creation_flags(winapi::um::winbase::CREATE_NO_WINDOW)
             .output();

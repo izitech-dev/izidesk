@@ -8,18 +8,32 @@
 //!   descompactado como administrador, com `--izidesk-instala-operador`. Esse processo copia a pasta
 //!   do programa para `IZIDESK-Operador.novo`, troca pela pasta final (a de antes vira `.anterior`
 //!   e sai), registra a desinstalação e o endereço no Windows e cria os atalhos, contando o
-//!   andamento num arquivo que a janela acompanha. No fim, a janela (que não é administrador)
-//!   abre o instalado e fecha.
-//! - Atualizar (o instalado): a janela baixa o pacote novo para a pasta temporária, confere, e o
-//!   abre como administrador com `--izidesk-espera <pid> --izidesk-instala-operador ...`. O pacote
-//!   espera o Operador fechar, descompacta, e o programa de dentro instala do mesmo jeito; no fim
-//!   abre o instalado com a conta do técnico (pelo Explorer) e deixa o resultado numa marca.
+//!   andamento no registro do Windows (só administrador grava ali). A janela acompanha o processo
+//!   até o fim e, quando ele termina, abre o instalado e fecha.
+//! - Atualizar (o instalado): a janela baixa o pacote novo para a pasta temporária e confere. Quem
+//!   pede a permissão é o PRÓPRIO Operador instalado (`--izidesk-aplica-operador`), que mora numa
+//!   pasta só de administradores: ele espera a janela fechar, copia o pacote para
+//!   `IZIDESK-Operador.atualizacao`, confere de novo o SHA-256 e a assinatura ali, descompacta ali
+//!   mesmo, e o programa novo instala do mesmo jeito. Nada roda como administrador a partir de uma
+//!   pasta que o usuário consegue mudar. No fim, o instalado abre com a conta do técnico (pelo
+//!   Explorer) e mostra o resultado, que fica no registro com o número do pedido.
 //! - Desinstalar (Aplicativos instalados do Windows): tira atalhos, chaves e a pasta. As
 //!   configurações de cada técnico ficam.
-//! - O portátil aberto num computador que já tem o instalado abre o instalado (uma versão só).
+//! - O portátil aberto num computador que já tem o instalado abre o instalado (uma versão só),
+//!   desde que o instalado seja igual ou mais novo e esteja inteiro. Se não, segue o portátil, e o
+//!   Instalar dele atualiza o instalado.
 //!
 //! Sem serviço do Windows, sem bandeja, sem abrir com o Windows: o Operador só conecta para fora.
+//!
+//! A auditoria de 07/12/2026 deixou como regra: o processo de administrador nunca grava num
+//! caminho que veio de quem não é administrador; as pastas do Windows vêm da API, não do ambiente;
+//! a pasta que se renomeia ou apaga é conferida (só a do Operador, direto em Arquivos de Programas);
+//! uma instalação por vez; e o motivo de um erro vai em português.
 
+use crate::platform::windows::{
+    izidesk_eleva, izidesk_pasta, izidesk_trava_da_instalacao, IzideskElevacao, IzideskPasta,
+    IzideskProcesso,
+};
 use hbb_common::{
     config::Config,
     log,
@@ -28,44 +42,161 @@ use hbb_common::{
 use std::{
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
+    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 use winreg::{enums::*, RegKey};
 
 pub const ARG_INSTALA: &str = "--izidesk-instala-operador";
+pub const ARG_APLICA: &str = "--izidesk-aplica-operador";
 pub const ARG_DESINSTALA: &str = "--izidesk-desinstala-operador";
 pub const ARG_ESPERA: &str = "--izidesk-espera";
+/// O empacotador só descompacta na pasta dada e sai (código 0: deu certo).
+const ARG_EXTRAI: &str = "--izidesk-extrai";
 
+const APP: &str = "IZIDESK-Operador";
 const NOME_EXIBIDO: &str = "IZIDESK Operador";
 const EDITOR: &str = "IZITECH";
 const CHAVE_DE_DESINSTALAR: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\IZIDESK-Operador";
 const CHAVE_DO_ENDERECO: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\IZIDESK-Operador.exe";
-/// O número da instalação, que a Plataforma usa para saber quem é quem (Canal de cada Operador).
+/// O número da instalação (o Canal de cada Operador na Plataforma), as escolhas de atalho, o
+/// andamento da instalação e o resultado da atualização.
 const CHAVE_DA_IZITECH: &str = r"SOFTWARE\IZITECH\IZIDESK-Operador";
 const NOME_DO_ATALHO: &str = "IZIDESK Operador.lnk";
-/// A marca que o Operador lê ao abrir (na conta do técnico): instalado, atualizado ou falhou.
+/// A marca que o portátil deixa ao instalar (na conta do técnico): "instalado:<versão>".
 pub const MARCA: &str = "izidesk-operador-atualizado";
+/// O número do pedido de atualização que este técnico fez: o resultado no registro traz o mesmo.
+const PEDIDO: &str = "izidesk-operador-pedido";
+/// O pedido vale por este tempo; passou, a atualização não chegou ao fim (e ninguém vai contar).
+const VALIDADE_DO_PEDIDO: Duration = Duration::from_secs(15 * 60);
+/// Aberto pelo portátil: o instalado nunca devolve para o portátil (sem laço).
+const VARIAVEL_DO_PORTATIL: &str = "IZIDESK_DO_PORTATIL";
+/// Sem estes, o instalado não abre: o portátil segue (o antivírus pode ter levado um deles).
+const ARQUIVOS_ESSENCIAIS: [&str; 3] = ["librustdesk.dll", "flutter_windows.dll", "data"];
+/// O mesmo teto da Estação: nenhum Operador chega perto disso.
+const TAMANHO_MAXIMO: u64 = 300 * 1024 * 1024;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const DETACHED_PROCESS: u32 = 0x0000_0008;
 
-// ---------------------------------------------------------------- onde fica
+// ---------------------------------------------------------------- o motivo em português
 
-/// A pasta e o programa instalados: os mesmos que o motor procura (`get_install_info`).
-fn pasta_e_exe() -> (PathBuf, PathBuf) {
-    let (_, pasta, _, exe) = crate::platform::get_install_info();
-    (PathBuf::from(pasta), PathBuf::from(exe))
+/// A causa de um erro do Windows em português (o texto do sistema viria em inglês, com
+/// "(os error N)").
+pub(crate) fn causa(erro: &std::io::Error) -> String {
+    match erro.raw_os_error() {
+        Some(2) | Some(3) => "arquivo não encontrado".to_owned(),
+        Some(5) => "acesso negado".to_owned(),
+        Some(32) | Some(33) => "arquivo em uso".to_owned(),
+        Some(39) | Some(112) => "disco cheio".to_owned(),
+        Some(225) | Some(226) => "o antivírus bloqueou um arquivo".to_owned(),
+        Some(n) => format!("código {n} do Windows"),
+        // os erros que este módulo mesmo cria já vêm em português
+        None => erro.to_string(),
+    }
 }
 
-/// Há um Operador instalado neste computador (registrado pelo instalador, e o arquivo está lá).
+// ---------------------------------------------------------------- onde fica
+
+fn pasta_do_sistema() -> PathBuf {
+    izidesk_pasta(IzideskPasta::Sistema).unwrap_or_else(|_| PathBuf::from(r"C:\Windows\System32"))
+}
+
+fn pasta_do_windows() -> PathBuf {
+    pasta_do_sistema()
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+}
+
+/// A pasta e o programa instalados: `<Arquivos de Programas>\IZIDESK-Operador`, pela API do
+/// Windows. Antes vinham da busca do motor, que também olha a chave do instalador de outro
+/// programa (um RustDesk antigo, por exemplo) e poderia apontar para a pasta dele.
+fn pasta_e_exe() -> Option<(PathBuf, PathBuf)> {
+    let pasta = izidesk_pasta(IzideskPasta::ProgramFiles).ok()?.join(APP);
+    let exe = pasta.join(format!("{APP}.exe"));
+    Some((pasta, exe))
+}
+
+/// As pastas vizinhas da instalação: `IZIDESK-Operador.novo`, `.anterior` e `.atualizacao`.
+fn vizinha(pasta: &Path, sufixo: &str) -> PathBuf {
+    pasta.with_file_name(format!("{APP}.{sufixo}"))
+}
+
+fn texto_do_caminho(p: &Path) -> String {
+    p.to_string_lossy().trim_end_matches('\\').to_lowercase()
+}
+
+fn mesmo_caminho(a: &Path, b: &Path) -> bool {
+    if texto_do_caminho(a) == texto_do_caminho(b) {
+        return true;
+    }
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => texto_do_caminho(&x) == texto_do_caminho(&y),
+        _ => false,
+    }
+}
+
+/// Uma pasta que vai ser renomeada, esvaziada ou apagada: só a do Operador (ou uma vizinha dela),
+/// direto em Arquivos de Programas.
+fn confere_a_pasta(pasta: &Path) -> Result<(), String> {
+    let programas = izidesk_pasta(IzideskPasta::ProgramFiles)
+        .map_err(|_| "Não deu para achar a pasta Arquivos de Programas.".to_owned())?;
+    let pai_certo = pasta.parent().map_or(false, |pai| mesmo_caminho(pai, &programas));
+    let nome_certo = pasta
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .map_or(false, |n| n == APP.to_lowercase() || n.starts_with(&format!("{}.", APP.to_lowercase())));
+    if pai_certo && nome_certo {
+        Ok(())
+    } else {
+        Err("A pasta de instalação do IZIDESK Operador não é a esperada.".to_owned())
+    }
+}
+
+/// A chave de desinstalação do Operador (só a dele).
+fn chave_de_desinstalar() -> Option<RegKey> {
+    RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey_with_flags(CHAVE_DE_DESINSTALAR, KEY_READ | KEY_WOW64_64KEY)
+        .ok()
+}
+
+fn chave_da_izitech() -> Option<RegKey> {
+    RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey_with_flags(CHAVE_DA_IZITECH, KEY_READ | KEY_WOW64_64KEY)
+        .ok()
+}
+
+/// Para gravar (só o processo de administrador).
+fn chave_da_izitech_para_gravar() -> std::io::Result<RegKey> {
+    RegKey::predef(HKEY_LOCAL_MACHINE)
+        .create_subkey_with_flags(CHAVE_DA_IZITECH, KEY_ALL_ACCESS | KEY_WOW64_64KEY)
+        .map(|(chave, _)| chave)
+}
+
+/// Há um Operador instalado neste computador: registrado pelo instalador na pasta certa, e o
+/// programa está lá.
 pub fn ha_instalado() -> bool {
-    hbb_common::config::is_outgoing_only()
-        && !crate::platform::get_reg("InstallLocation").is_empty()
-        && crate::platform::is_installed()
+    if !hbb_common::config::is_outgoing_only() {
+        return false;
+    }
+    let Some((pasta, exe)) = pasta_e_exe() else {
+        return false;
+    };
+    let registrada: String = chave_de_desinstalar()
+        .and_then(|c| c.get_value("InstallLocation").ok())
+        .unwrap_or_default();
+    !registrada.trim().is_empty() && mesmo_caminho(Path::new(registrada.trim()), &pasta) && exe.is_file()
 }
 
 /// Este processo é o Operador instalado.
 pub fn este_e_o_instalado() -> bool {
-    ha_instalado() && crate::platform::is_cur_exe_the_installed()
+    let Some((_, exe)) = pasta_e_exe() else {
+        return false;
+    };
+    ha_instalado()
+        && std::env::current_exe()
+            .map(|atual| mesmo_caminho(&atual, &exe))
+            .unwrap_or(false)
 }
 
 /// "instalado" ou "portatil", para a janela (o Instalar só no portátil; o Atualizar só no instalado).
@@ -77,11 +208,33 @@ pub fn modo() -> &'static str {
     }
 }
 
+/// A compilação e a versão do instalado, gravadas pelo instalador.
+fn compilacao_instalada() -> u32 {
+    chave_de_desinstalar()
+        .and_then(|c| c.get_value::<String, _>("IzideskCompilacao").ok())
+        .and_then(|t| t.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+fn versao_instalada() -> String {
+    chave_de_desinstalar()
+        .and_then(|c| c.get_value::<String, _>("DisplayVersion").ok())
+        .unwrap_or_default()
+}
+
 /// O número desta instalação (32 dígitos hexadecimais), gravado na instalação.
 pub fn numero_da_instalacao() -> Option<String> {
-    let chave = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(CHAVE_DA_IZITECH).ok()?;
-    let numero: String = chave.get_value("Instalacao").ok()?;
-    (numero.len() == 32 && numero.chars().all(|c| c.is_ascii_hexdigit())).then(|| numero.to_lowercase())
+    let numero: String = chave_da_izitech()?.get_value("Instalacao").ok()?;
+    eh_numero(&numero).then(|| numero.to_lowercase())
+}
+
+/// 32 dígitos hexadecimais (o número da instalação, o número de um pedido).
+fn eh_numero(texto: &str) -> bool {
+    texto.len() == 32 && texto.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+fn numero_novo() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
 }
 
 /// O nome do computador e a conta do Windows, para a Plataforma mostrar quem é.
@@ -95,22 +248,67 @@ pub fn computador_e_usuario() -> (String, String) {
 
 /// O portátil aberto num computador que já tem o Operador instalado: abre o instalado e sai
 /// (decisão do dono, 07/12/2026: uma versão só por computador). Devolve true se abriu.
+///
+/// Auditoria (07/12/2026): sem saída, um instalado quebrado (o antivírus levou um arquivo) ou
+/// parado no tempo (a chave do Operador venceu, o endereço da Plataforma mudou) deixaria o técnico
+/// sem Operador. Por isso só abre o instalado igual ou mais novo e inteiro, e confere se ele subiu;
+/// se não, segue o portátil (e o Instalar do portátil atualiza o instalado).
 pub fn abre_o_instalado_se_houver() -> bool {
-    if !hbb_common::config::is_outgoing_only() || !ha_instalado() || crate::platform::is_cur_exe_the_installed() {
+    if !hbb_common::config::is_outgoing_only()
+        || std::env::var_os(VARIAVEL_DO_PORTATIL).is_some()
+        || !ha_instalado()
+        || este_e_o_instalado()
+    {
         return false;
     }
-    let (_, exe) = pasta_e_exe();
-    match std::process::Command::new(&exe).spawn() {
-        Ok(_) => {
-            log::info!("IZIDESK Operador: há um Operador instalado; abrindo o instalado");
-            crate::izidesk_diario::operador("o portátil abriu o Operador instalado");
-            true
-        }
+    let Some((pasta, exe)) = pasta_e_exe() else {
+        return false;
+    };
+    let minha = crate::izidesk::compilacao();
+    let instalada = compilacao_instalada();
+    if instalada < minha {
+        crate::izidesk_diario::operador(&format!(
+            "o portátil ({}) é mais novo que o instalado ({}): segue o portátil",
+            crate::izidesk::versao_completa(),
+            versao_instalada()
+        ));
+        return false;
+    }
+    if let Some(falta) = ARQUIVOS_ESSENCIAIS.iter().find(|a| !pasta.join(a).exists()) {
+        crate::izidesk_diario::operador(&format!("o instalado está sem o {falta}: segue o portátil"));
+        return false;
+    }
+    let mut filho = match Command::new(&exe)
+        .env(VARIAVEL_DO_PORTATIL, "1")
+        .current_dir(&pasta)
+        .spawn()
+    {
+        Ok(f) => f,
         Err(e) => {
-            log::error!("IZIDESK Operador: o instalado não abriu ({e}); segue o portátil");
-            false
+            crate::izidesk_diario::operador(&format!("o instalado não abriu ({}): segue o portátil", causa(&e)));
+            return false;
+        }
+    };
+    // Um instalado quebrado fecha na hora: três segundos bastam para saber.
+    let inicio = Instant::now();
+    while inicio.elapsed() < Duration::from_secs(3) {
+        match filho.try_wait() {
+            Ok(Some(saida)) if !saida.success() => {
+                crate::izidesk_diario::operador(&format!(
+                    "o instalado fechou sozinho ao abrir (código {}): segue o portátil",
+                    saida.code().unwrap_or(-1)
+                ));
+                return false;
+            }
+            // fechou bem: já havia um instalado aberto, e ele veio para a frente
+            Ok(Some(_)) => break,
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Err(_) => break,
         }
     }
+    log::info!("IZIDESK Operador: há um Operador instalado; abrindo o instalado");
+    crate::izidesk_diario::operador("o portátil abriu o Operador instalado");
+    true
 }
 
 // ---------------------------------------------------------------- esperar um processo fechar
@@ -150,17 +348,34 @@ pub fn trata_a_espera(args: &mut Vec<String>) {
     }
 }
 
-// ---------------------------------------------------------------- o andamento
+// ---------------------------------------------------------------- o que o processo elevado conta
 
-fn escreve_andamento(arquivo: &Path, passo: u32, fase: &str, erro: &str) {
-    let texto = json!({ "passo": passo, "fase": fase, "erro": erro }).to_string();
-    let provisorio = arquivo.with_extension("novo");
-    if std::fs::write(&provisorio, texto.as_bytes()).is_ok() && std::fs::rename(&provisorio, arquivo).is_err() {
-        let _ = std::fs::write(arquivo, texto.as_bytes());
-        let _ = std::fs::remove_file(&provisorio);
+// O processo de administrador conta o andamento e o resultado no registro (HKLM, que só
+// administrador grava e todos leem), com o número do pedido que a janela gerou. Antes, gravava em
+// caminhos que vinham na linha de comando: quem não é administrador poderia apontar para um
+// arquivo do sistema e fazê-lo ser sobrescrito.
+
+fn escreve_andamento(pedido: &str, passo: u32, fase: &str, erro: &str) {
+    if let Ok(chave) = chave_da_izitech_para_gravar() {
+        let texto = json!({ "pedido": pedido, "passo": passo, "fase": fase, "erro": erro }).to_string();
+        let _ = chave.set_value("Andamento", &texto);
     }
 }
 
+fn le_andamento(pedido: &str) -> Option<Value> {
+    let texto: String = chave_da_izitech()?.get_value("Andamento").ok()?;
+    let valor: Value = serde_json::from_str(&texto).ok()?;
+    (valor["pedido"] == pedido).then_some(valor)
+}
+
+fn grava_resultado(pedido: &str, tipo: &str, versao: &str, motivo: &str) {
+    if let Ok(chave) = chave_da_izitech_para_gravar() {
+        let texto = json!({ "pedido": pedido, "tipo": tipo, "versao": versao, "motivo": motivo }).to_string();
+        let _ = chave.set_value("Resultado", &texto);
+    }
+}
+
+/// A marca na conta do técnico (gravada por ele mesmo, nunca pelo processo de administrador).
 fn marca(caminho: &Path, texto: &str) {
     if let Some(pai) = caminho.parent() {
         let _ = std::fs::create_dir_all(pai);
@@ -168,7 +383,7 @@ fn marca(caminho: &Path, texto: &str) {
     let _ = std::fs::write(caminho, texto.as_bytes());
 }
 
-/// As opções que a janela passa ao processo elevado: `area=1;menu=1;atualiza=0;marca=<caminho>`.
+/// As opções que a janela passa ao processo elevado: `area=1;menu=1;atualiza=0`.
 fn opcoes(texto: &str) -> std::collections::HashMap<String, String> {
     texto
         .split(';')
@@ -177,60 +392,91 @@ fn opcoes(texto: &str) -> std::collections::HashMap<String, String> {
         .collect()
 }
 
+/// O processo de administrador trabalha a partir da pasta do sistema: a pasta de trabalho herdada
+/// (a do programa instalado, quando ele foi aberto pelo atalho) seguraria a pasta que vai ser trocada.
+fn vai_para_a_pasta_do_sistema() {
+    let _ = std::env::set_current_dir(pasta_do_sistema());
+}
+
+fn eh_administrador() -> bool {
+    crate::platform::is_elevated(None).unwrap_or(false)
+}
+
 // ---------------------------------------------------------------- a instalação (o processo elevado)
 
-/// `--izidesk-instala-operador <pid> <andamento> <opções>`: roda como administrador. Instala a
-/// partir da pasta deste programa (o descompactado do portátil, ou o do pacote novo).
+/// `--izidesk-instala-operador <pid> <pedido> <opções>`: roda como administrador. Instala a partir
+/// da pasta deste programa (o descompactado do portátil, ou o da versão nova na atualização).
 pub fn instala_pelo_argumento(args: &[String]) {
+    vai_para_a_pasta_do_sistema();
     let pid = args.get(1).and_then(|p| p.trim().parse::<u32>().ok()).unwrap_or(0);
-    let andamento = args.get(2).map(PathBuf::from).filter(|p| p.is_absolute());
+    let pedido = args.get(2).map(|p| p.trim().to_lowercase()).filter(|p| eh_numero(p));
     let opcoes = opcoes(args.get(3).map(String::as_str).unwrap_or(""));
     let atualiza = opcoes.get("atualiza").map(String::as_str) == Some("1");
-    let area = opcoes.get("area").map(String::as_str) != Some("0");
-    let menu = opcoes.get("menu").map(String::as_str) != Some("0");
-    let a_marca = opcoes.get("marca").map(PathBuf::from).filter(|p| p.is_absolute());
     let versao = crate::izidesk::versao_completa();
+    let origem = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(Path::to_path_buf));
     let anda = |passo: u32, fase: &str, erro: &str| {
-        if let Some(a) = &andamento {
-            escreve_andamento(a, passo, fase, erro);
+        if let Some(p) = &pedido {
+            escreve_andamento(p, passo, fase, erro);
         }
     };
     crate::izidesk_diario::operador(&format!(
-        "instalação: {} a {versao} em {}",
-        if atualiza { "atualizando para" } else { "instalando" },
-        pasta_e_exe().0.display()
+        "instalação: {} a {versao}",
+        if atualiza { "atualizando para" } else { "instalando" }
     ));
     anda(1, "instalando", "");
 
     let resultado = (|| -> Result<(), String> {
-        if !crate::platform::is_elevated(None).unwrap_or(false) {
+        if !eh_administrador() {
             return Err("O programa não recebeu a permissão de administrador.".to_owned());
         }
-        if atualiza && !espera_o_processo(pid, Duration::from_secs(60)) {
+        let _vez = izidesk_trava_da_instalacao(120_000).ok_or_else(|| {
+            "Outra instalação do IZIDESK Operador está em andamento neste computador.".to_owned()
+        })?;
+        if !espera_o_processo(pid, Duration::from_secs(60)) {
             return Err("O IZIDESK Operador anterior não fechou a tempo.".to_owned());
         }
-        let origem = std::env::current_exe()
-            .ok()
-            .and_then(|e| e.parent().map(Path::to_path_buf))
-            .ok_or("Não deu para achar a pasta do programa.")?;
-        let (pasta, exe) = pasta_e_exe();
+        let (pasta, exe) = pasta_e_exe().ok_or("Não deu para achar a pasta Arquivos de Programas.")?;
+        confere_a_pasta(&pasta)?;
+        devolve_a_anterior_se_faltar(&pasta);
+        let origem = origem.clone().ok_or("Não deu para achar a pasta do programa.")?;
+        // A origem é a pasta em que o empacotador descompacta (ele deixa ali o meta.toml): nunca
+        // uma pasta qualquer em que o programa tenha sido copiado sozinho.
+        if !origem.join("meta.toml").is_file() {
+            return Err("Este programa não está na pasta em que o IZIDESK Operador se descompacta. Abra o Operador baixado e tente de novo.".to_owned());
+        }
+        // Na atualização, os atalhos seguem a escolha da instalação (quem tirou um, não ganha de volta).
+        let (area, menu) = if atualiza {
+            atalhos_escolhidos()
+        } else {
+            (
+                opcoes.get("area").map(String::as_str) != Some("0"),
+                opcoes.get("menu").map(String::as_str) != Some("0"),
+            )
+        };
         anda(2, "instalando", "");
         copia_e_troca(&origem, &pasta)?;
         anda(3, "instalando", "");
-        registra(&pasta, &exe, &versao)?;
+        // Daqui em diante a versão nova já está no lugar: uma falha no registro não desfaz nada.
+        if let Err(motivo) = registra(&pasta, &exe, &versao, area, menu) {
+            crate::izidesk_diario::operador(&format!("instalação: {motivo}"));
+        }
         cria_os_atalhos(&exe, area, menu);
         Ok(())
     })();
 
-    let (_, exe) = pasta_e_exe();
+    let exe = pasta_e_exe().map(|(_, exe)| exe).filter(|e| e.is_file());
     match resultado {
         Ok(()) => {
             crate::izidesk_diario::operador(&format!("instalação: a {versao} está instalada"));
             if atualiza {
-                if let Some(m) = &a_marca {
-                    marca(m, &format!("atualizado:{versao}"));
+                if let Some(p) = &pedido {
+                    grava_resultado(p, "atualizado", &versao, "");
                 }
-                abre_com_a_conta_do_tecnico(&exe);
+                if let Some(exe) = &exe {
+                    abre_com_a_conta_do_tecnico(exe);
+                }
             }
             anda(4, "pronto", "");
         }
@@ -238,69 +484,204 @@ pub fn instala_pelo_argumento(args: &[String]) {
             crate::izidesk_diario::operador(&format!("instalação da {versao}: {motivo}"));
             if atualiza {
                 // Nada foi trocado: o instalado de antes abre e conta o que houve.
-                if let Some(m) = &a_marca {
-                    marca(m, &format!("falhou:{motivo}"));
+                if let Some(p) = &pedido {
+                    grava_resultado(p, "falhou", &versao, &motivo);
                 }
-                if exe.is_file() {
-                    abre_com_a_conta_do_tecnico(&exe);
+                if let Some(exe) = &exe {
+                    abre_com_a_conta_do_tecnico(exe);
                 }
             }
             anda(1, "erro", &motivo);
         }
     }
+    // Na atualização, este programa roda da pasta `.atualizacao`: ela sai depois que ele fechar.
+    if atualiza {
+        if let (Some((pasta, _)), Some(origem)) = (pasta_e_exe(), &origem) {
+            let area = vizinha(&pasta, "atualizacao");
+            if origem.starts_with(&area) && confere_a_pasta(&area).is_ok() {
+                apaga_depois_que_eu_fechar(&[area]);
+            }
+        }
+    }
 }
 
-/// Copia a pasta do programa para `<pasta>.novo`, confere, e troca pela pasta final de uma vez:
-/// a de antes vira `<pasta>.anterior` e sai. Nada fica pela metade na pasta final.
+/// `--izidesk-aplica-operador <pid> <pedido> <versão> <sha256> <assinatura> <pacote>`: roda como
+/// administrador, a partir do Operador INSTALADO (uma pasta que só administrador muda). Espera a
+/// janela fechar, traz o pacote baixado para a pasta `.atualizacao`, confere ali o SHA-256 e a
+/// assinatura da IZITECH, descompacta ali mesmo e passa a vez para o programa novo, que instala.
+/// Uma falha aqui deixa o resultado (para o instalado de antes mostrar) e reabre o instalado.
+pub fn aplica_pelo_argumento(args: &[String]) {
+    vai_para_a_pasta_do_sistema();
+    let pid = args.get(1).and_then(|p| p.trim().parse::<u32>().ok()).unwrap_or(0);
+    let Some(pedido) = args.get(2).map(|p| p.trim().to_lowercase()).filter(|p| eh_numero(p)) else {
+        return;
+    };
+    let versao = args.get(3).map(|v| v.trim().to_owned()).unwrap_or_default();
+    let sha = args.get(4).map(|v| v.trim().to_lowercase()).unwrap_or_default();
+    let assinatura = args.get(5).map(|v| v.trim().to_owned()).unwrap_or_default();
+    let pacote = args.get(6).map(PathBuf::from).filter(|p| p.is_absolute());
+    let minha = crate::izidesk::versao_completa();
+    crate::izidesk_diario::operador(&format!("atualização: o Windows deu a permissão; preparando a {versao}"));
+
+    let resultado = (|| -> Result<(), String> {
+        if !eh_administrador() {
+            return Err("O programa não recebeu a permissão de administrador.".to_owned());
+        }
+        if !este_e_o_instalado() {
+            return Err("A atualização só roda a partir do IZIDESK Operador instalado.".to_owned());
+        }
+        let _vez = izidesk_trava_da_instalacao(120_000).ok_or_else(|| {
+            "Outra instalação do IZIDESK Operador está em andamento neste computador.".to_owned()
+        })?;
+        if !espera_o_processo(pid, Duration::from_secs(60)) {
+            return Err("O IZIDESK Operador não fechou a tempo.".to_owned());
+        }
+        let confere = crate::izidesk_atualiza::eh_versao(&versao)
+            && sha.len() == 64
+            && sha.chars().all(|c| c.is_ascii_hexdigit())
+            && crate::izidesk_atualiza::assinatura_confere("operador", &versao, &sha, &assinatura);
+        if !confere {
+            return Err("A assinatura da versão nova não confere.".to_owned());
+        }
+        let pacote = pacote.ok_or("O pacote da versão nova não foi encontrado.")?;
+        let tamanho = std::fs::metadata(&pacote)
+            .map(|m| m.len())
+            .map_err(|_| "O pacote da versão nova não foi encontrado.".to_owned())?;
+        if tamanho == 0 || tamanho > TAMANHO_MAXIMO {
+            return Err("O pacote da versão nova tem um tamanho inválido.".to_owned());
+        }
+        let (pasta, _) = pasta_e_exe().ok_or("Não deu para achar a pasta Arquivos de Programas.")?;
+        let area = vizinha(&pasta, "atualizacao");
+        confere_a_pasta(&area)?;
+        let _ = std::fs::remove_dir_all(&area);
+        let copia = area.join("pacote").join(format!("{APP}.exe"));
+        if let Some(pai) = copia.parent() {
+            std::fs::create_dir_all(pai)
+                .map_err(|e| format!("Não deu para preparar a pasta da atualização ({}).", causa(&e)))?;
+        }
+        std::fs::copy(&pacote, &copia)
+            .map_err(|e| format!("Não deu para copiar o pacote da versão nova ({}).", causa(&e)))?;
+        // Conferido de novo, já na pasta de administrador: daqui ninguém mais troca o arquivo.
+        if crate::izidesk_atualiza::sha256_do_arquivo(&copia) != sha {
+            return Err("O pacote da versão nova mudou antes da instalação. Clique em Atualizar de novo.".to_owned());
+        }
+        let programa = area.join("programa");
+        let saida = Command::new(&copia)
+            .arg(ARG_EXTRAI)
+            .arg(&programa)
+            .current_dir(pasta_do_sistema())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+            .map_err(|e| format!("O pacote da versão nova não abriu ({}).", causa(&e)))?;
+        if !saida.status.success() {
+            let texto = String::from_utf8_lossy(&saida.stderr);
+            let motivo = texto
+                .lines()
+                .find_map(|linha| linha.strip_prefix("IZIDESK-MOTIVO: "))
+                .map(|m| m.trim().to_owned())
+                .filter(|m| !m.is_empty());
+            return Err(motivo.unwrap_or_else(|| {
+                format!(
+                    "A versão nova não foi descompactada (código {}).",
+                    saida.status.code().unwrap_or(-1)
+                )
+            }));
+        }
+        let novo = programa.join(format!("{APP}.exe"));
+        if !novo.is_file() {
+            return Err("A versão nova não foi descompactada por inteiro.".to_owned());
+        }
+        Command::new(&novo)
+            .arg(ARG_INSTALA)
+            .arg(std::process::id().to_string())
+            .arg(&pedido)
+            .arg("atualiza=1")
+            .current_dir(pasta_do_sistema())
+            .creation_flags(DETACHED_PROCESS)
+            .spawn()
+            .map_err(|e| format!("A versão nova não abriu ({}).", causa(&e)))?;
+        Ok(())
+    })();
+
+    match resultado {
+        Ok(()) => crate::izidesk_diario::operador(&format!(
+            "atualização: a {versao} foi conferida e descompactada; ela se instala agora"
+        )),
+        Err(motivo) => {
+            crate::izidesk_diario::operador(&format!("atualização para a {versao}: {motivo}"));
+            grava_resultado(&pedido, "falhou", &minha, &motivo);
+            if let Some((_, exe)) = pasta_e_exe().filter(|(_, exe)| exe.is_file()) {
+                abre_com_a_conta_do_tecnico(&exe);
+            }
+        }
+    }
+}
+
+/// Renomeia com paciência: o antivírus examina os arquivos recém-copiados e os segura por uns
+/// segundos.
+fn renomeia(de: &Path, para: &Path) -> std::io::Result<()> {
+    let mut ultimo = None;
+    for tentativa in 0..10 {
+        match std::fs::rename(de, para) {
+            Ok(()) => return Ok(()),
+            Err(e) => ultimo = Some(e),
+        }
+        if tentativa < 9 {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+    Err(ultimo.unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::Other, "falha ao renomear")))
+}
+
+/// Uma troca que parou no meio (o computador desligou, por exemplo) deixou só a `.anterior`: ela
+/// volta ao lugar antes de qualquer coisa.
+fn devolve_a_anterior_se_faltar(pasta: &Path) {
+    let anterior = vizinha(pasta, "anterior");
+    if !pasta.exists() && anterior.exists() {
+        match renomeia(&anterior, pasta) {
+            Ok(()) => crate::izidesk_diario::operador("instalação: a pasta anterior voltou ao lugar"),
+            Err(e) => crate::izidesk_diario::operador(&format!(
+                "instalação: a pasta anterior não voltou ao lugar ({})",
+                causa(&e)
+            )),
+        }
+    }
+}
+
+/// Copia a pasta do programa para `<pasta>.novo` e troca pela pasta final de uma vez: a de antes
+/// vira `<pasta>.anterior` e sai. Nada fica pela metade na pasta final.
 fn copia_e_troca(origem: &Path, pasta: &Path) -> Result<(), String> {
-    let nome = pasta
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .ok_or("A pasta de instalação não tem nome.")?;
-    let novo = pasta.with_file_name(format!("{nome}.novo"));
-    let anterior = pasta.with_file_name(format!("{nome}.anterior"));
-    if same_dir(origem, pasta) {
+    let novo = vizinha(pasta, "novo");
+    let anterior = vizinha(pasta, "anterior");
+    if mesmo_caminho(origem, pasta) {
         return Err("O programa já está na pasta de instalação.".to_owned());
     }
     let _ = std::fs::remove_dir_all(&novo);
     if let Err(e) = copia_pasta(origem, &novo) {
         let _ = std::fs::remove_dir_all(&novo);
-        return Err(format!("Não deu para copiar os arquivos ({e})."));
+        return Err(format!("Não deu para copiar os arquivos ({}).", causa(&e)));
     }
     if pasta.exists() {
         let _ = std::fs::remove_dir_all(&anterior);
-        let mut guardou = false;
-        for tentativa in 0..10 {
-            if std::fs::rename(pasta, &anterior).is_ok() {
-                guardou = true;
-                break;
-            }
-            if tentativa < 9 {
-                std::thread::sleep(Duration::from_secs(1));
-            }
-        }
-        if !guardou {
+        if renomeia(pasta, &anterior).is_err() {
             let _ = std::fs::remove_dir_all(&novo);
-            return Err("Algum arquivo do IZIDESK Operador instalado está em uso: feche o Operador e tente de novo.".to_owned());
+            return Err("Algum arquivo do IZIDESK Operador instalado está em uso (ele pode estar aberto em outra conta do Windows neste computador). Feche-o e tente de novo.".to_owned());
         }
     }
-    if let Err(e) = std::fs::rename(&novo, pasta) {
+    if let Err(e) = renomeia(&novo, pasta) {
         // devolve a de antes ao lugar
-        let _ = std::fs::rename(&anterior, pasta);
+        let _ = renomeia(&anterior, pasta);
         let _ = std::fs::remove_dir_all(&novo);
-        return Err(format!("Não deu para pôr a versão nova no lugar ({e})."));
+        return Err(format!("Não deu para pôr a versão nova no lugar ({}).", causa(&e)));
     }
     let _ = std::fs::remove_dir_all(&anterior);
     Ok(())
 }
 
-fn same_dir(a: &Path, b: &Path) -> bool {
-    let a = a.to_string_lossy().trim_end_matches('\\').to_lowercase();
-    let b = b.to_string_lossy().trim_end_matches('\\').to_lowercase();
-    a == b
-}
-
-/// Copia a pasta inteira e confere o tamanho de cada arquivo copiado.
+/// Copia a pasta inteira e confere o tamanho de cada arquivo copiado. Atalhos de pasta (junções e
+/// links) ficam de fora: nada de fora da pasta entra em Arquivos de Programas.
 fn copia_pasta(origem: &Path, destino: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(destino)?;
     for entrada in std::fs::read_dir(origem)? {
@@ -340,14 +721,16 @@ fn tamanho_em_kb(pasta: &Path) -> u32 {
 }
 
 /// A desinstalação em Configurações › Aplicativos, o endereço fixo (App Paths, que o agente do
-/// operador lê) e o número da instalação (um só, para sempre: reinstalar mantém o Canal).
-fn registra(pasta: &Path, exe: &Path, versao: &str) -> Result<(), String> {
+/// operador lê, na visão de 64 bits do registro), o número da instalação (um só, para sempre:
+/// reinstalar mantém o Canal) e a escolha dos atalhos.
+fn registra(pasta: &Path, exe: &Path, versao: &str, area: bool, menu: bool) -> Result<(), String> {
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
-    let erro = |e: std::io::Error| format!("Não deu para registrar no Windows ({e}).");
+    let erro = |e: std::io::Error| format!("Não deu para registrar no Windows ({}).", causa(&e));
     let exe_txt = exe.to_string_lossy().to_string();
     let pasta_txt = pasta.to_string_lossy().to_string();
+    let flags = KEY_ALL_ACCESS | KEY_WOW64_64KEY;
 
-    let (chave, _) = hklm.create_subkey(CHAVE_DE_DESINSTALAR).map_err(erro)?;
+    let (chave, _) = hklm.create_subkey_with_flags(CHAVE_DE_DESINSTALAR, flags).map_err(erro)?;
     chave.set_value("DisplayName", &NOME_EXIBIDO).map_err(erro)?;
     chave.set_value("DisplayVersion", &versao).map_err(erro)?;
     chave.set_value("Publisher", &EDITOR).map_err(erro)?;
@@ -363,30 +746,45 @@ fn registra(pasta: &Path, exe: &Path, versao: &str) -> Result<(), String> {
         .set_value("IzideskCompilacao", &crate::izidesk::compilacao().to_string())
         .map_err(erro)?;
 
-    let (endereco, _) = hklm.create_subkey(CHAVE_DO_ENDERECO).map_err(erro)?;
+    let (endereco, _) = hklm.create_subkey_with_flags(CHAVE_DO_ENDERECO, flags).map_err(erro)?;
     endereco.set_value("", &exe_txt).map_err(erro)?;
     endereco.set_value("Path", &pasta_txt).map_err(erro)?;
 
-    let (izitech, _) = hklm.create_subkey(CHAVE_DA_IZITECH).map_err(erro)?;
+    let izitech = chave_da_izitech_para_gravar().map_err(erro)?;
     let atual: String = izitech.get_value("Instalacao").unwrap_or_default();
-    if atual.len() != 32 || !atual.chars().all(|c| c.is_ascii_hexdigit()) {
-        let novo = uuid::Uuid::new_v4().simple().to_string();
-        izitech.set_value("Instalacao", &novo).map_err(erro)?;
+    if !eh_numero(&atual) {
+        izitech.set_value("Instalacao", &numero_novo()).map_err(erro)?;
     }
     izitech.set_value("Pasta", &pasta_txt).map_err(erro)?;
+    izitech.set_value("AtalhoArea", &u32::from(area)).map_err(erro)?;
+    izitech.set_value("AtalhoMenu", &u32::from(menu)).map_err(erro)?;
     Ok(())
 }
 
 fn atalho_da_area() -> Option<PathBuf> {
-    std::env::var_os("PUBLIC").map(|p| PathBuf::from(p).join("Desktop").join(NOME_DO_ATALHO))
+    izidesk_pasta(IzideskPasta::AreaDeTrabalhoPublica)
+        .ok()
+        .map(|p| p.join(NOME_DO_ATALHO))
 }
 
 fn atalho_do_menu() -> Option<PathBuf> {
-    std::env::var_os("ProgramData").map(|p| {
-        PathBuf::from(p)
-            .join(r"Microsoft\Windows\Start Menu\Programs")
-            .join(NOME_DO_ATALHO)
-    })
+    izidesk_pasta(IzideskPasta::MenuIniciarComum)
+        .ok()
+        .map(|p| p.join(NOME_DO_ATALHO))
+}
+
+/// A escolha dos atalhos feita na instalação. Sem ela (instalado antes de guardar a escolha), vale
+/// o que existe hoje.
+fn atalhos_escolhidos() -> (bool, bool) {
+    let chave = chave_da_izitech();
+    let le = |nome: &str, atalho: Option<PathBuf>| {
+        chave
+            .as_ref()
+            .and_then(|c| c.get_value::<u32, _>(nome).ok())
+            .map(|v| v != 0)
+            .unwrap_or_else(|| atalho.map_or(true, |a| a.exists()))
+    };
+    (le("AtalhoArea", atalho_da_area()), le("AtalhoMenu", atalho_do_menu()))
 }
 
 /// Os atalhos "IZIDESK Operador" na Área de Trabalho e no menu Iniciar de todos os usuários. Um
@@ -413,24 +811,73 @@ fn cria_os_atalhos(exe: &Path, area: bool, menu: bool) {
 }
 
 /// Abre o instalado com a conta de quem está no computador, nunca como administrador: pelo
-/// Explorer, que roda com a conta do técnico.
+/// Explorer (o da pasta do Windows), que roda com a conta do técnico.
 fn abre_com_a_conta_do_tecnico(exe: &Path) {
-    let raiz = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_owned());
-    let explorer = Path::new(&raiz).join("explorer.exe");
-    if let Err(e) = std::process::Command::new(explorer).arg(exe).spawn() {
+    if let Err(e) = Command::new(pasta_do_windows().join("explorer.exe"))
+        .arg(exe)
+        .current_dir(pasta_do_sistema())
+        .spawn()
+    {
         log::error!("IZIDESK Operador: o instalado não abriu depois da instalação: {e}");
     }
 }
 
-// ---------------------------------------------------------------- pela janela (sem ser administrador)
-
-lazy_static::lazy_static! {
-    /// O arquivo de andamento da instalação que a janela pediu, e quando pediu.
-    static ref INSTALACAO: std::sync::Mutex<Option<(PathBuf, Instant)>> = Default::default();
+/// Um comando do PowerShell do sistema (pelo caminho inteiro), sem janela. [espera]: espera ele
+/// terminar.
+fn roda_powershell(script: &str, espera: bool) {
+    let utf16: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    let mut comando = Command::new(pasta_do_sistema().join(r"WindowsPowerShell\v1.0\powershell.exe"));
+    comando
+        .args(["-NoProfile", "-NonInteractive", "-EncodedCommand"])
+        .arg(crate::common::encode64(utf16))
+        .current_dir(pasta_do_sistema());
+    if espera {
+        let _ = comando.creation_flags(CREATE_NO_WINDOW).status();
+    } else {
+        let _ = comando.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS).spawn();
+    }
 }
 
-/// O prazo para o processo elevado dar sinal; sem ele, a janela diz que parou.
-const PRAZO_SEM_ANDAMENTO: Duration = Duration::from_secs(120);
+fn entre_aspas_simples(p: &Path) -> String {
+    format!("'{}'", p.to_string_lossy().replace('\'', "''"))
+}
+
+/// As pastas saem depois que este processo fechar (ele roda de dentro de uma delas).
+fn apaga_depois_que_eu_fechar(pastas: &[PathBuf]) {
+    if pastas.is_empty() {
+        return;
+    }
+    let lista = pastas.iter().map(|p| entre_aspas_simples(p)).collect::<Vec<_>>().join(",");
+    roda_powershell(
+        &format!(
+            "Wait-Process -Id {} -Timeout 120 -ErrorAction SilentlyContinue; Remove-Item -LiteralPath {lista} -Recurse -Force -ErrorAction SilentlyContinue",
+            std::process::id()
+        ),
+        false,
+    );
+}
+
+// ---------------------------------------------------------------- pela janela (sem ser administrador)
+
+/// A instalação que a janela pediu: o número do pedido, o processo de administrador e quando.
+struct Pedido {
+    numero: String,
+    processo: IzideskProcesso,
+    desde: Instant,
+    venceu: bool,
+}
+
+lazy_static::lazy_static! {
+    static ref INSTALACAO: std::sync::Mutex<Option<Pedido>> = Default::default();
+}
+
+/// O tempo inteiro de uma instalação. Passou, a janela diz que parou (e não deixa começar outra
+/// enquanto o processo de antes continuar vivo).
+const PRAZO_DA_INSTALACAO: Duration = Duration::from_secs(5 * 60);
+
+fn erro_do_windows(codigo: u32) -> String {
+    causa(&std::io::Error::from_raw_os_error(codigo as i32))
+}
 
 /// Instalar (o portátil): pede a permissão do Windows e abre este programa como administrador.
 /// Devolve "ok", "recusada" (o técnico não deu a permissão) ou o motivo de não começar.
@@ -438,103 +885,153 @@ pub fn comeca_instalacao(area: bool, menu: bool) -> String {
     if !hbb_common::config::is_outgoing_only() || este_e_o_instalado() {
         return "Este IZIDESK Operador já é o instalado.".to_owned();
     }
+    // Um portátil mais velho não troca o instalado mais novo.
+    let minha = crate::izidesk::compilacao();
+    if ha_instalado() && minha != 0 && compilacao_instalada() >= minha {
+        return format!(
+            "O IZIDESK Operador instalado neste computador já está na versão {}, igual ou mais nova que esta. Abra-o pelo menu Iniciar.",
+            versao_instalada()
+        );
+    }
+    let mut instalacao = INSTALACAO.lock().unwrap_or_else(|e| e.into_inner());
+    if instalacao.as_ref().is_some_and(|p| p.processo.terminou().is_none()) {
+        return "A instalação anterior ainda está rodando. Espere ela terminar e tente de novo.".to_owned();
+    }
     let Ok(exe) = std::env::current_exe() else {
         return "Não deu para achar o programa.".to_owned();
     };
-    let andamento = std::env::temp_dir().join(format!("IZIDESK-Operador-instalacao-{}.json", std::process::id()));
-    let _ = std::fs::remove_file(&andamento);
+    let numero = numero_novo();
     let argumentos = format!(
-        "{ARG_INSTALA} {} \"{}\" \"area={};menu={}\"",
+        "{ARG_INSTALA} {} {numero} \"area={};menu={}\"",
         std::process::id(),
-        andamento.display(),
         u8::from(area),
         u8::from(menu)
     );
     crate::izidesk_diario::operador("instalação: o técnico pediu; o Windows pede a permissão");
-    match crate::platform::run_uac(&exe.to_string_lossy(), &argumentos) {
-        Ok(true) => {
-            if let Ok(mut i) = INSTALACAO.lock() {
-                *i = Some((andamento, Instant::now()));
-            }
+    match izidesk_eleva(&exe, &argumentos, &pasta_do_sistema()) {
+        Ok(processo) => {
+            *instalacao = Some(Pedido {
+                numero,
+                processo,
+                desde: Instant::now(),
+                venceu: false,
+            });
             "ok".to_owned()
         }
-        _ => {
+        Err(IzideskElevacao::Recusada) => {
             crate::izidesk_diario::operador("instalação: o Windows não deu a permissão");
             "recusada".to_owned()
         }
+        Err(IzideskElevacao::Falhou(codigo)) => {
+            let motivo = format!("O Windows não abriu o instalador ({}).", erro_do_windows(codigo));
+            crate::izidesk_diario::operador(&format!("instalação: {motivo}"));
+            motivo
+        }
     }
 }
 
-/// `{"passo":1..4,"fase":"instalando"|"pronto"|"erro","erro":…}`, para a janela acompanhar.
+fn fase_final(valor: &Value) -> bool {
+    valor["fase"] == "pronto" || valor["fase"] == "erro"
+}
+
+/// `{"passo":1..4,"fase":"instalando"|"pronto"|"erro","erro":…}`, para a janela acompanhar. Sem
+/// instalação pedida, a fase vem vazia.
 pub fn situacao_da_instalacao() -> String {
-    let Some((arquivo, desde)) = INSTALACAO.lock().ok().and_then(|i| i.clone()) else {
+    let mut instalacao = INSTALACAO.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(pedido) = instalacao.as_mut() else {
         return json!({ "passo": 0, "fase": "", "erro": "" }).to_string();
     };
-    let lido = std::fs::read_to_string(&arquivo)
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok());
-    match lido {
-        Some(v) => {
-            if v["fase"] == "pronto" || v["fase"] == "erro" {
-                let _ = std::fs::remove_file(&arquivo);
-                if let Ok(mut i) = INSTALACAO.lock() {
-                    *i = None;
-                }
-            }
-            v.to_string()
-        }
-        None if desde.elapsed() > PRAZO_SEM_ANDAMENTO => {
-            if let Ok(mut i) = INSTALACAO.lock() {
-                *i = None;
-            }
-            json!({ "passo": 1, "fase": "erro", "erro": "A instalação parou sem responder." }).to_string()
-        }
-        None => json!({ "passo": 1, "fase": "instalando", "erro": "" }).to_string(),
+    let erro = |texto: String| json!({ "passo": 1, "fase": "erro", "erro": texto }).to_string();
+    if pedido.venceu {
+        return erro("A instalação passou do tempo sem terminar.".to_owned());
     }
+    if let Some(valor) = le_andamento(&pedido.numero).filter(fase_final) {
+        *instalacao = None;
+        return valor.to_string();
+    }
+    if let Some(codigo) = pedido.processo.terminou() {
+        // Pode ter contado o fim logo depois da leitura de cima: lê mais uma vez.
+        let final_ = le_andamento(&pedido.numero).filter(fase_final);
+        *instalacao = None;
+        return match final_ {
+            Some(valor) => valor.to_string(),
+            None => erro(format!("O instalador fechou sem terminar (código {codigo}).")),
+        };
+    }
+    if pedido.desde.elapsed() > PRAZO_DA_INSTALACAO {
+        // O processo continua vivo: fica guardado, e outra instalação não começa por cima dele.
+        pedido.venceu = true;
+        return erro("A instalação passou do tempo sem terminar.".to_owned());
+    }
+    le_andamento(&pedido.numero)
+        .map(|valor| valor.to_string())
+        .unwrap_or_else(|| json!({ "passo": 1, "fase": "instalando", "erro": "" }).to_string())
 }
 
-/// Depois de instalar: deixa a marca para o instalado mostrar "IZIDESK Operador instalado" e o
-/// abre (ele espera este portátil fechar). A janela fecha logo depois.
+/// Depois de instalar: abre o instalado (ele espera este portátil fechar) e deixa a marca para
+/// ele mostrar "IZIDESK Operador instalado". A janela fecha logo depois.
 pub fn abre_o_instalado_depois_de_instalar() -> String {
-    let (_, exe) = pasta_e_exe();
-    if !exe.is_file() {
-        return "O IZIDESK Operador instalado não foi encontrado.".to_owned();
-    }
-    marca(&Config::path(MARCA), &format!("instalado:{}", crate::izidesk::versao_completa()));
-    match std::process::Command::new(&exe)
+    let Some((pasta, exe)) = pasta_e_exe().filter(|(_, exe)| exe.is_file()) else {
+        return "O IZIDESK Operador instalado não foi encontrado. Abra-o pelo menu Iniciar.".to_owned();
+    };
+    match Command::new(&exe)
         .arg(ARG_ESPERA)
         .arg(std::process::id().to_string())
+        .env(VARIAVEL_DO_PORTATIL, "1")
+        .current_dir(&pasta)
         .creation_flags(DETACHED_PROCESS)
         .spawn()
     {
         Ok(_) => {
+            // Depois de abrir: se não abrisse, a marca faria este portátil dizer "instalado".
+            marca(&Config::path(MARCA), &format!("instalado:{}", crate::izidesk::versao_completa()));
             crate::izidesk_diario::operador("instalação: abrindo o Operador instalado; o portátil fecha");
             "ok".to_owned()
         }
-        Err(e) => format!("O IZIDESK Operador instalado não abriu ({e}). Abra pelo atalho da Área de Trabalho."),
+        Err(e) => format!(
+            "O IZIDESK Operador foi instalado, mas não abriu agora ({}). Abra-o pelo menu Iniciar.",
+            causa(&e)
+        ),
     }
 }
 
-/// Atualizar (o instalado): abre o pacote novo, já conferido, como administrador. Ele espera este
-/// programa fechar e instala. Devolve "ok", "recusada" ou o motivo.
-pub fn instala_o_pacote_baixado(pacote: &Path) -> String {
-    let andamento = std::env::temp_dir().join(format!("IZIDESK-Operador-atualizacao-{}.json", std::process::id()));
+/// Atualizar (o instalado): abre ESTE Operador instalado como administrador, com o pacote novo já
+/// conferido. Ele espera esta janela fechar, confere de novo e instala. Devolve "ok", "recusada"
+/// ou o motivo.
+pub fn instala_o_pacote_baixado(pacote: &Path, versao: &str, sha256: &str, assinatura: &str) -> String {
+    if !este_e_o_instalado() {
+        return "Só o IZIDESK Operador instalado se atualiza.".to_owned();
+    }
+    let Some((_, exe)) = pasta_e_exe() else {
+        return "Não deu para achar a pasta Arquivos de Programas.".to_owned();
+    };
+    let numero = numero_novo();
+    let arquivo_do_pedido = Config::path(PEDIDO);
+    // O pedido fica na conta do técnico: o instalado que abrir depois mostra o resultado dele.
+    marca(&arquivo_do_pedido, &numero);
     let argumentos = format!(
-        "{ARG_ESPERA} {pid} {ARG_INSTALA} {pid} \"{}\" \"atualiza=1;marca={}\"",
-        andamento.display(),
-        Config::path(MARCA).display(),
-        pid = std::process::id()
+        "{ARG_APLICA} {} {numero} {versao} {sha256} \"{assinatura}\" \"{}\"",
+        std::process::id(),
+        pacote.display()
     );
-    match crate::platform::run_uac(&pacote.to_string_lossy(), &argumentos) {
-        Ok(true) => "ok".to_owned(),
-        _ => {
+    match izidesk_eleva(&exe, &argumentos, &pasta_do_sistema()) {
+        // o processo segue sozinho; a janela fecha este Operador em seguida
+        Ok(_processo) => "ok".to_owned(),
+        Err(IzideskElevacao::Recusada) => {
+            let _ = std::fs::remove_file(&arquivo_do_pedido);
             crate::izidesk_diario::operador("atualização: o Windows não deu a permissão");
             "recusada".to_owned()
+        }
+        Err(IzideskElevacao::Falhou(codigo)) => {
+            let _ = std::fs::remove_file(&arquivo_do_pedido);
+            let motivo = format!("O Windows não abriu a atualização ({}).", erro_do_windows(codigo));
+            crate::izidesk_diario::operador(&format!("atualização: {motivo}"));
+            motivo
         }
     }
 }
 
-/// O Operador fecha de vez (depois de abrir o instalado ou o pacote novo): sem esperar nada que
+/// O Operador fecha de vez (depois de abrir o instalado ou a atualização): sem esperar nada que
 /// possa segurar os arquivos dele.
 pub fn encerra() -> ! {
     unsafe {
@@ -543,81 +1040,158 @@ pub fn encerra() -> ! {
     std::process::exit(0)
 }
 
-/// A marca deixada na instalação ou na atualização, lida uma vez (e apagada):
+/// Há um pedido de atualização deste técnico ainda sem resultado.
+pub fn ha_pedido_pendente() -> bool {
+    Config::path(PEDIDO).is_file()
+}
+
+/// O que houve na instalação ou na atualização, lido uma vez:
 /// `{"tipo":"instalado"|"atualizado"|"falhou","versao":…,"motivo":…}` ou "".
 pub fn le_a_marca() -> String {
+    let minha = crate::izidesk::versao_completa();
+    // 1) A instalação a partir do portátil: o próprio portátil deixou a marca, nesta conta.
     let caminho = Config::path(MARCA);
     let lida = std::fs::read_to_string(&caminho).unwrap_or_default();
-    if lida.trim().is_empty() {
+    if !lida.trim().is_empty() {
+        let _ = std::fs::remove_file(&caminho);
+        let (tipo, resto) = lida.trim().split_once(':').unwrap_or(("atualizado", lida.trim()));
+        let texto = match tipo {
+            "instalado" | "atualizado" if resto.trim() == minha => json!({ "tipo": tipo, "versao": minha }).to_string(),
+            "falhou" => json!({ "tipo": "falhou", "versao": minha, "motivo": resto.trim() }).to_string(),
+            _ => String::new(),
+        };
+        if !texto.is_empty() {
+            return texto;
+        }
+    }
+    // 2) A atualização: o resultado do pedido deste técnico, no registro.
+    let arquivo_do_pedido = Config::path(PEDIDO);
+    let pedido = std::fs::read_to_string(&arquivo_do_pedido).unwrap_or_default().trim().to_lowercase();
+    if pedido.is_empty() {
         return String::new();
     }
-    let _ = std::fs::remove_file(&caminho);
-    let minha = crate::izidesk::versao_completa();
-    let (tipo, resto) = lida.trim().split_once(':').unwrap_or(("atualizado", lida.trim()));
-    match tipo {
-        "instalado" | "atualizado" if resto.trim() == minha => json!({ "tipo": tipo, "versao": minha }).to_string(),
-        "falhou" => json!({ "tipo": "falhou", "versao": minha, "motivo": resto.trim() }).to_string(),
+    let resultado = chave_da_izitech()
+        .and_then(|c| c.get_value::<String, _>("Resultado").ok())
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .filter(|v| v["pedido"] == pedido.as_str());
+    let Some(resultado) = resultado else {
+        // Sem resultado ainda: a atualização pode estar no meio. Velho demais, o pedido sai.
+        let velho = std::fs::metadata(&arquivo_do_pedido)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|quando| quando.elapsed().ok())
+            .map_or(true, |idade| idade > VALIDADE_DO_PEDIDO);
+        if velho || !eh_numero(&pedido) {
+            let _ = std::fs::remove_file(&arquivo_do_pedido);
+        }
+        return String::new();
+    };
+    let _ = std::fs::remove_file(&arquivo_do_pedido);
+    match resultado["tipo"].as_str() {
+        Some("atualizado") if resultado["versao"] == minha.as_str() => {
+            json!({ "tipo": "atualizado", "versao": minha }).to_string()
+        }
+        Some("falhou") => json!({
+            "tipo": "falhou",
+            "versao": minha,
+            "motivo": resultado["motivo"].as_str().unwrap_or_default(),
+        })
+        .to_string(),
         _ => String::new(),
     }
 }
 
 // ---------------------------------------------------------------- desinstalar
 
-/// `--izidesk-desinstala-operador` (Configurações › Aplicativos): pede a permissão, fecha os
-/// Operadores instalados abertos, tira os atalhos, as chaves e a pasta. As configurações de cada
-/// técnico ficam; o número da instalação também (reinstalar mantém o Canal na Plataforma).
-pub fn desinstala() {
-    if !crate::platform::is_elevated(None).unwrap_or(false) {
+/// `--izidesk-desinstala-operador [elevado]` (Configurações › Aplicativos): pede a permissão, fecha
+/// os Operadores instalados abertos, tira os atalhos, as chaves e a pasta. As configurações de
+/// cada técnico ficam; o número da instalação também (reinstalar mantém o Canal na Plataforma).
+pub fn desinstala(args: &[String]) {
+    vai_para_a_pasta_do_sistema();
+    if !eh_administrador() {
+        // Com o UAC desligado, o pedido de permissão não eleva: a cópia aberta de novo para aqui,
+        // em vez de se abrir de novo para sempre.
+        if args.get(1).map(String::as_str) == Some("elevado") {
+            mensagem("Para desinstalar o IZIDESK Operador, é preciso a permissão de um administrador deste computador.");
+            return;
+        }
         if let Ok(exe) = std::env::current_exe() {
-            let _ = crate::platform::run_uac(&exe.to_string_lossy(), ARG_DESINSTALA);
+            if let Err(IzideskElevacao::Falhou(codigo)) =
+                izidesk_eleva(&exe, &format!("{ARG_DESINSTALA} elevado"), &pasta_do_sistema())
+            {
+                mensagem(&format!(
+                    "O Windows não abriu a desinstalação ({}).",
+                    erro_do_windows(codigo)
+                ));
+            }
         }
         return;
     }
-    let (pasta, _) = pasta_e_exe();
+    let Some(_vez) = izidesk_trava_da_instalacao(120_000) else {
+        mensagem("Outra instalação do IZIDESK Operador está em andamento neste computador. Tente de novo daqui a pouco.");
+        return;
+    };
+    let Some((pasta, _)) = pasta_e_exe() else {
+        mensagem("Não deu para achar a pasta Arquivos de Programas.");
+        return;
+    };
+    if let Err(motivo) = confere_a_pasta(&pasta) {
+        mensagem(&motivo);
+        return;
+    }
     fecha_os_da_pasta(&pasta);
     for lugar in [atalho_da_area(), atalho_do_menu()].into_iter().flatten() {
         let _ = std::fs::remove_file(lugar);
     }
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
-    let _ = hklm.delete_subkey_all(CHAVE_DE_DESINSTALAR);
-    let _ = hklm.delete_subkey_all(CHAVE_DO_ENDERECO);
+    for chave in [CHAVE_DE_DESINSTALAR, CHAVE_DO_ENDERECO] {
+        if let Ok(pai) = hklm.open_subkey_with_flags(
+            chave.rsplit_once('\\').map_or("", |(pai, _)| pai),
+            KEY_ALL_ACCESS | KEY_WOW64_64KEY,
+        ) {
+            let _ = pai.delete_subkey_all(chave.rsplit_once('\\').map_or(chave, |(_, nome)| nome));
+        }
+    }
+    if let Ok(izitech) = chave_da_izitech_para_gravar() {
+        for valor in ["Pasta", "AtalhoArea", "AtalhoMenu", "Andamento", "Resultado"] {
+            let _ = izitech.delete_value(valor);
+        }
+    }
     crate::izidesk_diario::operador("desinstalação: atalhos e chaves fora; a pasta sai em seguida");
-    // Este programa roda de dentro da pasta: ela sai depois que ele fechar.
-    let raiz = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_owned());
-    let cmd = Path::new(&raiz).join("System32").join("cmd.exe");
-    // A linha vai crua: o cmd.exe não entende as aspas escapadas do jeito do Rust.
-    let _ = std::process::Command::new(cmd)
-        .raw_arg(format!(
-            "/c ping 127.0.0.1 -n 4 > nul & rmdir /s /q \"{}\"",
-            pasta.display()
-        ))
-        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
-        .spawn();
     mensagem(
         "O IZIDESK Operador foi desinstalado deste computador. As Estações, os favoritos e as configurações de cada técnico continuam guardados.",
     );
+    // Este programa roda de dentro da pasta: ela sai depois que ele fechar (com as vizinhas).
+    apaga_depois_que_eu_fechar(&[
+        pasta.clone(),
+        vizinha(&pasta, "anterior"),
+        vizinha(&pasta, "novo"),
+        vizinha(&pasta, "atualizacao"),
+    ]);
 }
 
 /// Fecha os Operadores que rodam da pasta instalada (nunca um portátil): pelo caminho do programa.
 fn fecha_os_da_pasta(pasta: &Path) {
     let alvo = pasta.to_string_lossy().replace('\'', "''");
     let eu = std::process::id();
-    let script = format!(
-        "Get-CimInstance Win32_Process | Where-Object {{ $_.ExecutablePath -and $_.ExecutablePath.StartsWith('{alvo}\\', 'OrdinalIgnoreCase') -and $_.ProcessId -ne {eu} }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}"
+    roda_powershell(
+        &format!(
+            "Get-CimInstance Win32_Process | Where-Object {{ $_.ExecutablePath -and $_.ExecutablePath.StartsWith('{alvo}\\', 'OrdinalIgnoreCase') -and $_.ProcessId -ne {eu} }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}"
+        ),
+        true,
     );
-    let utf16: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
-    let raiz = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_owned());
-    let powershell = Path::new(&raiz).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-    let _ = std::process::Command::new(powershell)
-        .args(["-NoProfile", "-NonInteractive", "-EncodedCommand"])
-        .arg(crate::common::encode64(utf16))
-        .creation_flags(CREATE_NO_WINDOW)
-        .status();
 }
 
 fn mensagem(texto: &str) {
-    use winapi::um::winuser::{MessageBoxW, MB_ICONINFORMATION, MB_OK};
+    use winapi::um::winuser::{MessageBoxW, MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND, MB_TOPMOST};
     let largo = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
     let (t, c) = (largo(texto), largo(NOME_EXIBIDO));
-    unsafe { MessageBoxW(std::ptr::null_mut(), t.as_ptr(), c.as_ptr(), MB_OK | MB_ICONINFORMATION) };
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            t.as_ptr(),
+            c.as_ptr(),
+            MB_OK | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND,
+        )
+    };
 }

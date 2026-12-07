@@ -10,6 +10,7 @@
 use std::io::{Cursor, Read};
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use winapi::shared::minwindef::{DWORD, FALSE};
 use winapi::shared::windef::{HWND, POINT, RECT, SIZE};
@@ -19,7 +20,7 @@ use winapi::um::wingdi::{
     BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, LOGPIXELSX,
 };
 use winapi::um::winuser::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetDC, GetMessageW, LoadCursorW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetDC, GetMessageW, LoadCursorW,
     RegisterClassW, SetProcessDPIAware, SetTimer, ShowWindow, SystemParametersInfoW,
     TranslateMessage, UpdateLayeredWindow, IDC_APPSTARTING, MSG, SPI_GETWORKAREA,
     SW_SHOWNOACTIVATE, ULW_ALPHA, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
@@ -109,7 +110,19 @@ fn desenha_circulo(pixels: &mut [u8], original: &[u8], largura: i32, escala: f64
     }
 }
 
+/// IZIDESK (07/12/2026): a tela de abertura sai antes de um aviso. Ela fica por cima de tudo e
+/// esconderia a caixa do aviso (a pessoa veria "Abrindo…" girando sem fim). 0 = não abriu,
+/// 1 = abrindo ou aberta, 2 = já saiu (ou nem chegou a aparecer).
+static ESTADO: AtomicU8 = AtomicU8::new(0);
+const SAIU: u8 = 2;
+static PEDIU_PARA_SAIR: AtomicBool = AtomicBool::new(false);
+
 fn abre(operador: bool) {
+    mostra(operador);
+    ESTADO.store(SAIU, Ordering::SeqCst);
+}
+
+fn mostra(operador: bool) {
     unsafe {
         // A escala da tela: o cartão desenhado mais perto dela (nítido, sem esticar).
         SetProcessDPIAware();
@@ -215,13 +228,22 @@ fn abre(operador: bool) {
             );
         };
         atualiza(fase);
+        if PEDIU_PARA_SAIR.load(Ordering::SeqCst) {
+            DestroyWindow(janela);
+            return;
+        }
         ShowWindow(janela, SW_SHOWNOACTIVATE);
         SetTimer(janela, 1, INTERVALO_MS, None);
 
         // A janela fica até o programa abrir: o processo do empacotador termina e a leva junto.
+        // Antes de um aviso, ela sai (`fecha`): o próximo passo do relógio a destrói.
         let mut msg: MSG = zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > FALSE {
             if msg.message == WM_TIMER && msg.hwnd == janela {
+                if PEDIU_PARA_SAIR.load(Ordering::SeqCst) {
+                    DestroyWindow(janela);
+                    return;
+                }
                 fase += PASSO;
                 atualiza(fase);
                 continue;
@@ -233,6 +255,27 @@ fn abre(operador: bool) {
 }
 
 /// Abre a tela de abertura numa linha de execução própria. [operador]: a do IZIDESK Operador.
+/// Uma vez só por processo.
 pub fn setup(operador: bool) {
+    if ESTADO
+        .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
     std::thread::spawn(move || abre(operador));
+}
+
+/// Tira a tela de abertura (antes de um aviso) e espera ela sair, até meio segundo.
+pub fn fecha() {
+    PEDIU_PARA_SAIR.store(true, Ordering::SeqCst);
+    if ESTADO.load(Ordering::SeqCst) == 0 {
+        return;
+    }
+    let inicio = std::time::Instant::now();
+    while ESTADO.load(Ordering::SeqCst) != SAIU
+        && inicio.elapsed() < std::time::Duration::from_millis(500)
+    {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 }

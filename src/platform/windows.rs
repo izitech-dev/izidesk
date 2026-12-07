@@ -3176,6 +3176,144 @@ pub(crate) fn izidesk_atalho_em_bytes(
     shortcut_bytes(alvo, argumentos, icone)
 }
 
+/// IZIDESK Operador instalado (07/12/2026, auditoria): as pastas do Windows pela API, nunca pelo
+/// ambiente. O processo de administrador herda as variáveis que o próprio usuário edita
+/// (`HKCU\Environment`), e elas escolheriam onde instalar e qual programa do sistema rodar.
+pub(crate) enum IzideskPasta {
+    ProgramFiles,
+    AreaDeTrabalhoPublica,
+    MenuIniciarComum,
+    Sistema,
+}
+
+pub(crate) fn izidesk_pasta(qual: IzideskPasta) -> ResultType<PathBuf> {
+    use windows::Win32::UI::Shell::{
+        FOLDERID_CommonPrograms, FOLDERID_ProgramFiles, FOLDERID_PublicDesktop,
+    };
+    match qual {
+        IzideskPasta::ProgramFiles => installer_shell::get_known_folder(&FOLDERID_ProgramFiles),
+        IzideskPasta::AreaDeTrabalhoPublica => {
+            installer_shell::get_known_folder(&FOLDERID_PublicDesktop)
+        }
+        IzideskPasta::MenuIniciarComum => installer_shell::get_known_folder(&FOLDERID_CommonPrograms),
+        IzideskPasta::Sistema => installer_shell::get_system_executable(""),
+    }
+}
+
+/// IZIDESK Operador: um processo aberto como administrador, para acompanhar até o fim.
+pub(crate) struct IzideskProcesso(usize);
+
+impl IzideskProcesso {
+    /// O código de saída, se o processo já terminou.
+    pub(crate) fn terminou(&self) -> Option<u32> {
+        let mut codigo: DWORD = 0;
+        unsafe {
+            if GetExitCodeProcess(self.0 as HANDLE, &mut codigo) == FALSE || codigo == STILL_ACTIVE {
+                return None;
+            }
+        }
+        Some(codigo)
+    }
+}
+
+impl Drop for IzideskProcesso {
+    fn drop(&mut self) {
+        unsafe {
+            CloseHandle(self.0 as HANDLE);
+        }
+    }
+}
+
+/// Por que o processo de administrador não abriu.
+pub(crate) enum IzideskElevacao {
+    /// A pessoa não deu a permissão (ou não há administrador para dar).
+    Recusada,
+    /// Outro motivo (antivírus, arquivo sumido, política do Windows): o código do Windows.
+    Falhou(u32),
+}
+
+/// IZIDESK Operador (07/12/2026, auditoria): abre [exe] como administrador. O pedido de permissão
+/// do Windows vem na frente da janela deste programa (se for ela a que está à frente), e o
+/// processo volta para ser acompanhado: se ele fechar sem terminar, a janela sabe. [pasta]: a
+/// pasta de trabalho do processo novo (nunca a do programa instalado, que ela seguraria).
+pub(crate) fn izidesk_eleva(
+    exe: &Path,
+    parametros: &str,
+    pasta: &Path,
+) -> Result<IzideskProcesso, IzideskElevacao> {
+    use winapi::um::shellapi::{
+        ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+    };
+    let verbo = wide_string("runas");
+    let arquivo = wide_string(&exe.to_string_lossy());
+    let argumentos = wide_string(parametros);
+    let trabalho = wide_string(&pasta.to_string_lossy());
+    unsafe {
+        let mut dona = winapi::um::winuser::GetForegroundWindow();
+        let mut processo_da_dona: DWORD = 0;
+        winapi::um::winuser::GetWindowThreadProcessId(dona, &mut processo_da_dona);
+        if processo_da_dona != GetCurrentProcessId() {
+            dona = std::ptr::null_mut();
+        }
+        let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as DWORD;
+        info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+        info.hwnd = dona;
+        info.lpVerb = verbo.as_ptr();
+        info.lpFile = arquivo.as_ptr();
+        info.lpParameters = argumentos.as_ptr();
+        info.lpDirectory = trabalho.as_ptr();
+        info.nShow = winapi::um::winuser::SW_SHOWNORMAL;
+        if ShellExecuteExW(&mut info) == FALSE {
+            let erro = GetLastError();
+            return Err(if erro == ERROR_CANCELLED || erro == ERROR_ACCESS_DENIED {
+                IzideskElevacao::Recusada
+            } else {
+                IzideskElevacao::Falhou(erro)
+            });
+        }
+        if info.hProcess.is_null() {
+            return Err(IzideskElevacao::Falhou(0));
+        }
+        Ok(IzideskProcesso(info.hProcess as usize))
+    }
+}
+
+/// IZIDESK Operador: uma instalação de cada vez no computador (instalar, atualizar, desinstalar),
+/// mesmo com dois técnicos em contas diferentes. Sai junto com o processo.
+pub(crate) struct IzideskTrava(usize);
+
+impl Drop for IzideskTrava {
+    fn drop(&mut self) {
+        unsafe {
+            winapi::um::synchapi::ReleaseMutex(self.0 as HANDLE);
+            CloseHandle(self.0 as HANDLE);
+        }
+    }
+}
+
+/// Espera a vez da instalação até [prazo_ms]. None: outra continua rodando.
+pub(crate) fn izidesk_trava_da_instalacao(prazo_ms: u32) -> Option<IzideskTrava> {
+    use winapi::um::{
+        synchapi::{CreateMutexW, WaitForSingleObject},
+        winbase::{WAIT_ABANDONED, WAIT_OBJECT_0},
+    };
+    let nome = wide_string("Global\\IZIDESK-Operador-Instalacao");
+    unsafe {
+        let trava = CreateMutexW(std::ptr::null_mut(), FALSE, nome.as_ptr());
+        if trava.is_null() {
+            return None;
+        }
+        let espera = WaitForSingleObject(trava, prazo_ms);
+        if espera == WAIT_OBJECT_0 || espera == WAIT_ABANDONED {
+            Some(IzideskTrava(trava as usize))
+        } else {
+            CloseHandle(trava);
+            None
+        }
+    }
+}
+
 pub fn check_super_user_permission() -> ResultType<bool> {
     run_uac(
         std::env::current_exe()?

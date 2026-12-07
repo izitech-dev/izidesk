@@ -1,7 +1,7 @@
 use std::{
     collections::HashSet,
     fs::{self},
-    io::{Cursor, Read},
+    io::{Cursor, Read, Write},
     path::Path,
 };
 
@@ -201,21 +201,29 @@ fn read_resource(name: &str) -> Option<&'static [u8]> {
 }
 
 impl BinaryData {
-    fn decompress(&self) -> Vec<u8> {
+    /// IZIDESK (07/12/2026): o conteúdo descompactado, conferido pelo md5 que o gerador gravou
+    /// (o do arquivo inteiro, antes de comprimir). Antes, um erro na descompressão era engolido e
+    /// um arquivo pela metade era gravado como se estivesse certo.
+    fn decompress(&self) -> std::io::Result<Vec<u8>> {
         let cursor = Cursor::new(self.raw);
         let mut decoder = brotli::Decompressor::new(cursor, BUF_SIZE);
         let mut buf = Vec::new();
-        decoder.read_to_end(&mut buf).ok();
-        buf
+        let danificado = || std::io::Error::new(std::io::ErrorKind::InvalidData, "pacote danificado");
+        decoder.read_to_end(&mut buf).map_err(|_| danificado())?;
+        if format!("{:x}", md5::compute(&buf)) != String::from_utf8_lossy(self.md5_code) {
+            return Err(danificado());
+        }
+        Ok(buf)
     }
 
-    /// Grava o arquivo (se o que está no disco não for igual) e diz se ele ficou certo.
+    /// Grava o arquivo (se o que está no disco não for igual) e devolve o erro, se não ficou certo.
     ///
     /// IZIDESK (07/12/2026): antes, um erro ao gravar era ignorado, e o empacotador seguia como se
     /// tivesse dado certo. Com o Operador anterior ainda aberto, um arquivo preso ficava da versão
     /// antiga dentro da pasta da versão nova, e o programa abria na versão antiga (o loop do
-    /// "Atualizar" no Operador 2.0.0.31). Agora quem chama sabe e decide.
-    pub fn write_to_file(&self, prefix: &Path) -> bool {
+    /// "Atualizar" no Operador 2.0.0.31). Agora quem chama sabe o motivo e decide. O arquivo é
+    /// aberto antes de descompactar: um arquivo preso falha na hora, sem descompactar à toa.
+    pub fn write_to_file(&self, prefix: &Path) -> std::io::Result<()> {
         let p = prefix.join(&self.path);
         if let Some(parent) = p.parent() {
             if !parent.exists() {
@@ -230,19 +238,22 @@ impl BinaryData {
             if digest == md5_record {
                 // same, skip this file
                 println!("skip {}", &self.path);
-                return true;
+                return Ok(());
             } else {
                 println!("writing {}", p.display());
                 println!("{} -> {}", md5_record, digest)
             }
         }
-        match fs::write(&p, self.decompress()) {
-            Ok(()) => true,
-            Err(e) => {
-                eprintln!("failed to write {}: {}", p.display(), e);
-                false
-            }
+        let resultado = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&p)
+            .and_then(|mut arquivo| arquivo.write_all(&self.decompress()?));
+        if let Err(e) = &resultado {
+            eprintln!("failed to write {}: {}", p.display(), e);
         }
+        resultado
     }
 }
 

@@ -302,6 +302,8 @@ struct Andamento {
     erro: String,
     /// o SHA-256 do pacote baixado e conferido, para conferir de novo antes de instalar
     sha256: String,
+    /// a assinatura da IZITECH: o Operador instalado, como administrador, confere de novo
+    assinatura: String,
 }
 
 impl Andamento {
@@ -312,6 +314,7 @@ impl Andamento {
         total: 0,
         erro: String::new(),
         sha256: String::new(),
+        assinatura: String::new(),
     };
 }
 
@@ -454,13 +457,16 @@ pub fn comeca_atualizacao(versao_mostrada: &str) -> String {
     let guardada = OFERTA_DO_OPERADOR.lock().ok().and_then(|o| o.clone());
     let oferta = {
         let mut a = andamento();
-        if matches!(a.fase, "baixando" | "conferindo" | "pronta") {
-            if a.versao != versao_mostrada {
-                return format!("Já há uma atualização para a {} em andamento.", a.versao);
-            }
+        if a.versao == versao_mostrada && matches!(a.fase, "baixando" | "conferindo" | "pronta") {
             // A mesma: segue. Um Cancelar que o trabalho ainda não viu deixa de valer.
             CANCELA.store(false, std::sync::atomic::Ordering::SeqCst);
             return "ok".to_owned();
+        }
+        // Auditoria (07/12/2026): só um download em curso de outra versão impede. Uma versão
+        // pronta ou com erro de antes (a permissão foi recusada e o Canal mudou depois) sai, e a
+        // nova começa; antes, ela travava a nova até reiniciar o Operador.
+        if matches!(a.fase, "baixando" | "conferindo") {
+            return format!("Já há uma atualização para a {} em andamento.", a.versao);
         }
         let oferta = match guardada {
             Some(o) if o.versao == versao_mostrada => o,
@@ -522,23 +528,41 @@ fn baixa_e_confere(oferta: &Oferta) -> Result<(), String> {
     let Some(pasta) = final_.parent().map(|p| p.to_path_buf()) else {
         return Err("Não deu para achar a pasta temporária.".to_owned());
     };
-    std::fs::create_dir_all(&pasta)
-        .map_err(|e| format!("Não deu para gravar na pasta temporária ({e})."))?;
+    std::fs::create_dir_all(&pasta).map_err(|e| {
+        format!(
+            "Não deu para gravar na pasta temporária ({}).",
+            crate::izidesk_operador_instala::causa(&e)
+        )
+    })?;
     let novo = final_.with_extension("novo");
     let conferido = baixa(oferta, &novo).and_then(|()| {
         if crate::izidesk_atualiza::sha256_do_arquivo(&novo) != oferta.sha256 {
             return Err("O arquivo baixado mudou no disco depois de conferido.".to_owned());
         }
-        std::fs::rename(&novo, &final_).map_err(|e| format!("Não deu para guardar o pacote baixado ({e})."))
+        std::fs::rename(&novo, &final_).map_err(|e| {
+            format!(
+                "Não deu para guardar o pacote baixado ({}).",
+                crate::izidesk_operador_instala::causa(&e)
+            )
+        })
     });
     if let Err(erro) = conferido {
         let _ = std::fs::remove_file(&novo);
         return Err(erro);
     }
     let mut a = andamento();
+    // Auditoria (07/12/2026): um Cancelar que chegou durante a conferência vale (antes, ele
+    // respondia "ok" e o pacote ficava pronto mesmo assim).
+    if CANCELA.load(std::sync::atomic::Ordering::SeqCst) {
+        *a = Andamento::PARADO;
+        drop(a);
+        let _ = std::fs::remove_dir_all(pasta_das_atualizacoes());
+        return Err(CANCELADA.to_owned());
+    }
     a.fase = "pronta";
     a.baixado = a.total;
     a.sha256 = oferta.sha256.clone();
+    a.assinatura = oferta.assinatura.clone();
     crate::izidesk_diario::operador(&format!("atualização: a {} foi baixada e conferida", oferta.versao));
     Ok(())
 }
@@ -588,8 +612,13 @@ async fn baixa(oferta: &Oferta, novo: &std::path::Path) -> Result<(), String> {
             _ => format!("A Plataforma recusou o download (código {estado})."),
         });
     }
-    let mut arquivo = std::fs::File::create(novo)
-        .map_err(|e| format!("Não deu para gravar na pasta temporária ({e})."))?;
+    let gravar = |e: std::io::Error| {
+        format!(
+            "Não deu para gravar na pasta temporária ({}).",
+            crate::izidesk_operador_instala::causa(&e)
+        )
+    };
+    let mut arquivo = std::fs::File::create(novo).map_err(gravar)?;
     let mut hash = Sha256::new();
     let mut total: u64 = 0;
     loop {
@@ -605,13 +634,9 @@ async fn baixa(oferta: &Oferta, novo: &std::path::Path) -> Result<(), String> {
             return Err("O arquivo baixado é maior que o anunciado.".to_owned());
         }
         hash.update(&pedaco[..]);
-        arquivo
-            .write_all(&pedaco[..])
-            .map_err(|e| format!("Não deu para gravar na pasta temporária ({e})."))?;
+        arquivo.write_all(&pedaco[..]).map_err(gravar)?;
     }
-    arquivo
-        .sync_all()
-        .map_err(|e| format!("Não deu para gravar na pasta temporária ({e})."))?;
+    arquivo.sync_all().map_err(gravar)?;
     drop(arquivo);
     segue("conferindo", total)?;
     if total != oferta.bytes {
@@ -632,9 +657,9 @@ async fn baixa(oferta: &Oferta, novo: &std::path::Path) -> Result<(), String> {
 /// (o Windows pede a permissão). Ele espera este programa fechar e instala. Devolve "ok",
 /// "recusada" (o técnico não deu a permissão; o pacote continua pronto) ou o motivo.
 pub fn instala_a_versao_nova() -> String {
-    let (fase, versao, sha) = {
+    let (fase, versao, sha, assinatura) = {
         let a = andamento();
-        (a.fase, a.versao.clone(), a.sha256.clone())
+        (a.fase, a.versao.clone(), a.sha256.clone(), a.assinatura.clone())
     };
     if fase != "pronta" {
         return "A versão nova ainda não está pronta.".to_owned();
@@ -644,19 +669,25 @@ pub fn instala_a_versao_nova() -> String {
         *andamento() = Andamento::PARADO;
         return "O pacote baixado mudou na pasta temporária. Clique em Atualizar de novo.".to_owned();
     }
-    let resultado = crate::izidesk_operador_instala::instala_o_pacote_baixado(&pacote);
+    let resultado =
+        crate::izidesk_operador_instala::instala_o_pacote_baixado(&pacote, &versao, &sha, &assinatura);
     if resultado == "ok" {
         crate::izidesk_diario::operador(&format!(
-            "atualização: o Windows deu a permissão; o pacote da {versao} espera este fechar"
+            "atualização: o Windows deu a permissão; o Operador instalado confere e instala a {versao}"
         ));
     }
     resultado
 }
 
 /// A marca da instalação ou da atualização, lida uma vez (o instalado mostra o aviso do canto, ou
-/// o erro do que não deu certo).
+/// o erro do que não deu certo). Sem atualização em curso, o pacote que ficou na pasta temporária
+/// sai.
 pub fn acabou_de_atualizar() -> String {
-    crate::izidesk_operador_instala::le_a_marca()
+    let marca = crate::izidesk_operador_instala::le_a_marca();
+    if andamento().fase.is_empty() && !crate::izidesk_operador_instala::ha_pedido_pendente() {
+        let _ = std::fs::remove_dir_all(pasta_das_atualizacoes());
+    }
+    marca
 }
 
 /// O nome de uma sessão no aviso da atualização: o nome da Estação (e a pessoa, numa Estação com

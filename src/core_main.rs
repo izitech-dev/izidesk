@@ -365,10 +365,18 @@ pub fn core_main() -> Option<CoreMainAction> {
                     crate::izidesk_operador_instala::instala_pelo_argumento(&args);
                 }
                 return None;
+            } else if args[0] == crate::izidesk_operador_instala::ARG_APLICA {
+                // IZIDESK Operador (07/12/2026, auditoria): o Operador INSTALADO, como
+                // administrador, confere o pacote novo numa pasta só de administradores,
+                // descompacta e passa a vez para a versão nova instalar.
+                if config::is_outgoing_only() {
+                    crate::izidesk_operador_instala::aplica_pelo_argumento(&args);
+                }
+                return None;
             } else if args[0] == crate::izidesk_operador_instala::ARG_DESINSTALA {
                 // IZIDESK Operador: o Desinstalar de Configurações › Aplicativos.
                 if config::is_outgoing_only() {
-                    crate::izidesk_operador_instala::desinstala();
+                    crate::izidesk_operador_instala::desinstala(&args);
                 }
                 return None;
             } else if args[0] == "--izidesk-vigia" {
