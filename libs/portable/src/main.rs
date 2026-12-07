@@ -462,6 +462,11 @@ fn main() -> Result<(), String> {
         }
         i += 1;
     }
+    // IZIDESK (07/12/2026, auditoria): as DLLs que o Windows carregar depois, a pedido deste
+    // programa, vêm só da pasta do sistema (o pacote pode rodar como administrador da pasta em que
+    // foi baixado). As que ele importa já seguem essa regra pela marca do build.rs.
+    #[cfg(windows)]
+    win::so_dlls_do_sistema();
     // IZIDESK: aberto pela pessoa (sem argumentos), pelo Operador portátil que está se atualizando
     // ou pelo Operador instalado que descompacta a versão nova: há alguém olhando a tela.
     let primeiro = args.first().cloned().unwrap_or_default();
@@ -522,22 +527,50 @@ fn main() -> Result<(), String> {
         if !eh_o_operador(&reader.exe) {
             return falhou("Este pacote não é o do IZIDESK Operador.".to_owned());
         }
-        let Some(area) = win::pasta_da_atualizacao_do_operador() else {
+        let Some(pedido_valido) = pedido.clone() else {
+            return falhou("O pedido de instalação veio sem número.".to_owned());
+        };
+        // A pasta de trabalho DESTE pedido (cada instalação mexe só na sua).
+        let Some(de_cima) = win::pasta_da_atualizacao_do_operador() else {
             return falhou("Não deu para achar a pasta Arquivos de Programas.".to_owned());
+        };
+        let area = de_cima.join(&pedido_valido);
+        let limpa = || {
+            let _ = std::fs::remove_dir_all(&area);
+            let _ = std::fs::remove_dir(&de_cima);
         };
         let _ = std::fs::remove_dir_all(&area);
         let mut ui = false;
         let exe = match setup(reader, Some(area.join("programa")), true, &args, &mut ui) {
             Ok(exe) => exe,
-            Err(falha) => return falhou(falha.motivo),
+            Err(falha) => {
+                limpa();
+                return falhou(falha.motivo);
+            }
         };
-        let mut resto = vec!["--izidesk-instala-operador".to_owned()];
-        resto.extend(args.iter().skip(1).cloned());
-        return match Command::new(&exe)
-            .args(&resto)
+        // Só as escolhas de atalho seguem adiante (nada de "atualiza" ou "versao" vindo de fora).
+        let escolhas = args
+            .get(3)
+            .map(|texto| {
+                texto
+                    .split(';')
+                    .filter_map(|par| par.split_once('='))
+                    .filter(|(k, _)| matches!(k.trim(), "area" | "menu"))
+                    .map(|(k, v)| format!("{}={}", k.trim(), if v.trim() == "0" { "0" } else { "1" }))
+                    .collect::<Vec<_>>()
+                    .join(";")
+            })
+            .unwrap_or_default();
+        let resultado = Command::new(&exe)
+            .arg("--izidesk-instala-operador")
+            .arg(args.get(1).cloned().unwrap_or_default())
+            .arg(&pedido_valido)
+            .arg(escolhas)
             .current_dir(win::pasta_do_sistema())
-            .status()
-        {
+            .status();
+        // O programa de dentro já fechou: a pasta do pedido sai agora (e a de cima, se vazia).
+        limpa();
+        return match resultado {
             Ok(saida) if saida.success() => Ok(()),
             Ok(saida) => Err(format!("a instalação terminou com o código {:?}", saida.code())),
             Err(erro) => falhou(format!("O programa da versão nova não abriu ({}).", causa(&erro))),
@@ -657,6 +690,26 @@ mod win {
                 MB_OK | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND,
             )
         };
+    }
+
+    /// IZIDESK: `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)`, procurada na hora (no
+    /// Windows 7 sem a atualização KB2533623 ela não existe, e nada muda).
+    pub(super) fn so_dlls_do_sistema() {
+        use winapi::um::libloaderapi::{GetModuleHandleW, GetProcAddress};
+        const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
+        let kernel32: Vec<u16> = "kernel32.dll".encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            let modulo = GetModuleHandleW(kernel32.as_ptr());
+            if modulo.is_null() {
+                return;
+            }
+            let funcao = GetProcAddress(modulo, b"SetDefaultDllDirectories\0".as_ptr() as _);
+            if funcao.is_null() {
+                return;
+            }
+            let funcao: unsafe extern "system" fn(u32) -> i32 = std::mem::transmute(funcao);
+            funcao(LOAD_LIBRARY_SEARCH_SYSTEM32);
+        }
     }
 
     /// IZIDESK: a pasta do sistema (System32), pela API do Windows.

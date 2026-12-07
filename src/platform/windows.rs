@@ -3274,7 +3274,10 @@ pub(crate) fn izidesk_eleva(
         }
         let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
         info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as DWORD;
-        info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+        // Sem o aviso de "arquivo baixado da internet" de novo: a pessoa já abriu este mesmo
+        // pacote (o aviso, se houve, já foi respondido). O pedido de permissão continua.
+        const SEE_MASK_NOZONECHECKS: u32 = 0x0080_0000;
+        info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_NOZONECHECKS;
         info.hwnd = dona;
         info.lpVerb = verbo.as_ptr();
         info.lpFile = arquivo.as_ptr();
@@ -3299,41 +3302,36 @@ pub(crate) fn izidesk_eleva(
 /// IZIDESK Operador: uma instalação de cada vez no computador (instalar, atualizar, desinstalar),
 /// mesmo com dois técnicos em contas diferentes. É um arquivo aberto só por quem tem a vez, direto
 /// em Arquivos de Programas: lá só administrador cria arquivo, então ninguém sem permissão segura
-/// a vez antes (um nome de trava do Windows, ao contrário, qualquer usuário cria). Um processo que
-/// cai solta a vez sozinho; o arquivo sai quando a vez acaba.
-pub(crate) struct IzideskTrava {
-    arquivo: Option<std::fs::File>,
-    caminho: PathBuf,
-}
+/// a vez antes (um nome de trava do Windows, ao contrário, qualquer usuário cria). Ele é apagado
+/// pelo próprio Windows quando a vez acaba, mesmo num processo que cai: não sobra arquivo solto
+/// que alguém sem permissão pudesse abrir e segurar.
+pub(crate) struct IzideskTrava(#[allow(dead_code)] std::fs::File);
 
-impl Drop for IzideskTrava {
-    fn drop(&mut self) {
-        drop(self.arquivo.take());
-        // Se outro já abriu (esperava a vez), o arquivo fica com ele: a remoção falha, e tudo bem.
-        let _ = std::fs::remove_file(&self.caminho);
-    }
+/// O arquivo da trava (o Desinstalar também o segura, pelo PowerShell, ao apagar a pasta).
+pub(crate) fn izidesk_arquivo_da_trava() -> Option<PathBuf> {
+    izidesk_pasta(IzideskPasta::ProgramFiles)
+        .ok()
+        .map(|p| p.join("IZIDESK-Operador.trava"))
 }
 
 /// Espera a vez da instalação até [prazo_ms]. None: outra continua rodando.
 pub(crate) fn izidesk_trava_da_instalacao(prazo_ms: u32) -> Option<IzideskTrava> {
     use std::os::windows::fs::OpenOptionsExt;
-    let caminho = izidesk_pasta(IzideskPasta::ProgramFiles)
-        .ok()?
-        .join("IZIDESK-Operador.trava");
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const DELETE: u32 = 0x0001_0000;
+    const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+    let caminho = izidesk_arquivo_da_trava()?;
     let inicio = Instant::now();
     loop {
         match std::fs::OpenOptions::new()
             .write(true)
             .create(true)
+            .access_mode(GENERIC_WRITE | DELETE)
             .share_mode(0)
+            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
             .open(&caminho)
         {
-            Ok(arquivo) => {
-                return Some(IzideskTrava {
-                    arquivo: Some(arquivo),
-                    caminho,
-                })
-            }
+            Ok(arquivo) => return Some(IzideskTrava(arquivo)),
             Err(_) if inicio.elapsed() < Duration::from_millis(prazo_ms as u64) => {
                 std::thread::sleep(Duration::from_millis(300));
             }

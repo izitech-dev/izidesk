@@ -470,15 +470,21 @@ pub fn instala_pelo_argumento(args: &[String]) {
                 ));
             }
         }
+        // Um pacote mais velho não troca o instalado mais novo (a mesma versão pode: conserta).
+        if !atualiza && ha_instalado() && compilacao_instalada() > crate::izidesk::compilacao() {
+            return Err(format!(
+                "O IZIDESK Operador instalado já está na versão {}, mais nova que esta.",
+                versao_instalada()
+            ));
+        }
         let (pasta, exe) = pasta_e_exe().ok_or("Não deu para achar a pasta Arquivos de Programas.")?;
         confere_a_pasta(&pasta)?;
         devolve_a_anterior_se_faltar(&pasta);
         let origem = origem.clone().ok_or("Não deu para achar a pasta do programa.")?;
-        // A origem é a pasta de administrador em que o pacote descompactou (ele deixa ali o
-        // meta.toml): nunca uma pasta que o usuário consegue mudar.
-        let area = vizinha(&pasta, "atualizacao");
-        let dentro_da_area = texto_do_caminho(&origem).starts_with(&format!("{}\\", texto_do_caminho(&area)));
-        if !dentro_da_area || !origem.join("meta.toml").is_file() {
+        // A origem é a pasta de administrador em que o pacote descompactou, a deste pedido
+        // (`.atualizacao\<pedido>\programa`, com o meta.toml): nunca uma pasta que o usuário
+        // consegue mudar, nem a de outro pedido.
+        if pasta_do_pedido(&origem).is_none() || !origem.join("meta.toml").is_file() {
             return Err("A instalação só copia a versão descompactada pelo pacote baixado. Abra o IZIDESK Operador pelo arquivo baixado e tente de novo.".to_owned());
         }
         // Na atualização, os atalhos seguem a escolha da instalação (quem tirou um, não ganha de volta).
@@ -529,14 +535,30 @@ pub fn instala_pelo_argumento(args: &[String]) {
             anda(1, "erro", &motivo);
         }
     }
-    // Descompactado na pasta `.atualizacao` (a atualização, e a instalação pelo pacote), este
-    // programa roda de lá: ela sai depois que ele fechar.
-    if let (Some((pasta, _)), Some(origem)) = (pasta_e_exe(), &origem) {
-        let area = vizinha(&pasta, "atualizacao");
-        if origem.starts_with(&area) && confere_a_pasta(&area).is_ok() {
-            apaga_depois_que_eu_fechar(&[area], None);
-        }
+    // Descompactado na pasta do pedido (a atualização, e a instalação pelo pacote), este programa
+    // roda de lá: ela sai depois que ele fechar, e a `.atualizacao` também, se ficar vazia.
+    if let Some(do_pedido) = origem.as_deref().and_then(pasta_do_pedido) {
+        let de_cima: Vec<PathBuf> = do_pedido.parent().map(Path::to_path_buf).into_iter().collect();
+        apaga_depois_que_eu_fechar(&[do_pedido], &de_cima, false);
     }
+}
+
+/// A pasta de trabalho de um pedido: `<Arquivos de Programas>\IZIDESK-Operador.atualizacao\<pedido>`.
+/// Cada instalação ou atualização mexe só na sua: duas ao mesmo tempo (dois técnicos) não se
+/// apagam uma à outra.
+fn pasta_de_trabalho(pedido: &str) -> Option<PathBuf> {
+    let (pasta, _) = pasta_e_exe()?;
+    let area = vizinha(&pasta, "atualizacao");
+    (eh_numero(pedido) && confere_a_pasta(&area).is_ok()).then(|| area.join(pedido.to_lowercase()))
+}
+
+/// A pasta do pedido de onde este programa roda, se ele roda de `.atualizacao\<pedido>\programa`.
+fn pasta_do_pedido(origem: &Path) -> Option<PathBuf> {
+    let do_pedido = origem.parent()?;
+    let pedido = do_pedido.file_name()?.to_string_lossy().to_lowercase();
+    let esperada = pasta_de_trabalho(&pedido)?;
+    let nome = origem.file_name()?.to_string_lossy().to_lowercase();
+    (nome == "programa" && mesmo_caminho(do_pedido, &esperada)).then_some(esperada)
 }
 
 /// O último número de uma versão 2.0.0.N (a compilação).
@@ -600,9 +622,8 @@ pub fn aplica_pelo_argumento(args: &[String]) {
         if tamanho == 0 || tamanho > TAMANHO_MAXIMO {
             return Err("O pacote da versão nova tem um tamanho inválido.".to_owned());
         }
-        let (pasta, _) = pasta_e_exe().ok_or("Não deu para achar a pasta Arquivos de Programas.")?;
-        let area = vizinha(&pasta, "atualizacao");
-        confere_a_pasta(&area)?;
+        // A pasta de trabalho deste pedido: só ela é criada e apagada aqui.
+        let area = pasta_de_trabalho(&pedido).ok_or("Não deu para achar a pasta Arquivos de Programas.")?;
         let _ = std::fs::remove_dir_all(&area);
         let copia = area.join("pacote").join(format!("{APP}.exe"));
         if let Some(pai) = copia.parent() {
@@ -662,11 +683,12 @@ pub fn aplica_pelo_argumento(args: &[String]) {
         Err(motivo) => {
             crate::izidesk_diario::operador(&format!("atualização para a {versao}: {motivo}"));
             grava_resultado(&pedido, "falhou", &minha, &motivo);
-            // O que ficou pela metade na pasta da atualização sai (o pacote e o descompactado).
-            if let Some((pasta, _)) = pasta_e_exe() {
-                let area = vizinha(&pasta, "atualizacao");
-                if confere_a_pasta(&area).is_ok() {
-                    let _ = std::fs::remove_dir_all(&area);
+            // O que ficou pela metade na pasta deste pedido sai (o pacote e o descompactado), e a
+            // `.atualizacao` também, se ficar vazia. As de outros pedidos não são tocadas.
+            if let Some(area) = pasta_de_trabalho(&pedido) {
+                let _ = std::fs::remove_dir_all(&area);
+                if let Some(de_cima) = area.parent() {
+                    let _ = std::fs::remove_dir(de_cima);
                 }
             }
             if let Some((_, exe)) = pasta_e_exe().filter(|(_, exe)| exe.is_file()) {
@@ -899,19 +921,39 @@ fn entre_aspas_simples(p: &Path) -> String {
     format!("'{}'", p.to_string_lossy().replace('\'', "''"))
 }
 
-/// As pastas saem depois que este processo fechar (ele roda de dentro de uma delas). [so_se]: uma
-/// condição do PowerShell conferida na hora de apagar (no Desinstalar: o Operador continua
-/// desinstalado, para não apagar uma instalação nova feita nesses segundos).
-fn apaga_depois_que_eu_fechar(pastas: &[PathBuf], so_se: Option<&str>) {
+/// As pastas saem depois que este processo fechar (ele roda de dentro de uma delas); as [vazias]
+/// saem só se ficarem vazias. [desinstalando]: a pasta do Operador sai com a vez da instalação
+/// (o arquivo da trava) e só se ele continuar desinstalado, para não apagar uma instalação nova
+/// feita nesses segundos.
+fn apaga_depois_que_eu_fechar(pastas: &[PathBuf], vazias: &[PathBuf], desinstalando: bool) {
     if pastas.is_empty() {
         return;
     }
     let lista = pastas.iter().map(|p| entre_aspas_simples(p)).collect::<Vec<_>>().join(",");
-    let apaga = format!("Remove-Item -LiteralPath {lista} -Recurse -Force -ErrorAction SilentlyContinue");
-    let apaga = match so_se {
-        Some(condicao) => format!("if ({condicao}) {{ {apaga} }}"),
-        None => apaga,
-    };
+    let mut apaga = format!("Remove-Item -LiteralPath {lista} -Recurse -Force -ErrorAction SilentlyContinue");
+    for vazia in vazias {
+        // a exclusão sem "recursiva" do .NET falha numa pasta com algo dentro
+        apaga.push_str(&format!(
+            "; try {{ [IO.Directory]::Delete({}, $false) }} catch {{}}",
+            entre_aspas_simples(vazia)
+        ));
+    }
+    if desinstalando {
+        let trava = crate::platform::windows::izidesk_arquivo_da_trava();
+        let continua = format!(
+            "-not (Test-Path -LiteralPath 'HKLM:\\{}')",
+            CHAVE_DE_DESINSTALAR.replace('\'', "''")
+        );
+        apaga = match trava {
+            Some(trava) => format!(
+                "$f = $null; $fim = (Get-Date).AddSeconds(120); \
+                 while (-not $f -and (Get-Date) -lt $fim) {{ try {{ $f = New-Object IO.FileStream({}, 'OpenOrCreate', 'ReadWrite', 'None', 1, 'DeleteOnClose') }} catch {{ Start-Sleep -Milliseconds 300 }} }}; \
+                 if ($f) {{ try {{ if ({continua}) {{ {apaga} }} }} finally {{ $f.Close() }} }}",
+                entre_aspas_simples(&trava)
+            ),
+            None => format!("if ({continua}) {{ {apaga} }}"),
+        };
+    }
     roda_powershell(
         &format!(
             "Wait-Process -Id {} -Timeout 120 -ErrorAction SilentlyContinue; {apaga}",
@@ -972,6 +1014,9 @@ pub fn comeca_instalacao(area: bool, menu: bool) -> String {
     else {
         return "O arquivo do IZIDESK Operador baixado não foi encontrado. Abra o Operador pelo arquivo baixado e tente de novo.".to_owned();
     };
+    if !fora_de_unidade_de_rede(&pacote) {
+        return "O arquivo do IZIDESK Operador está numa unidade de rede, que o Windows não mostra para o administrador. Copie o arquivo para este computador (a Área de Trabalho, por exemplo), abra-o de lá e instale.".to_owned();
+    }
     let numero = numero_novo();
     let argumentos = format!(
         "{ARG_INSTALA_PACOTE} {} {numero} \"area={};menu={}\"",
@@ -1000,6 +1045,23 @@ pub fn comeca_instalacao(area: bool, menu: bool) -> String {
             motivo
         }
     }
+}
+
+/// O pacote não está numa letra de unidade de rede (Z:, por exemplo). Ela existe só na sessão do
+/// técnico: o processo de administrador não a enxerga, e a instalação falharia sempre.
+fn fora_de_unidade_de_rede(caminho: &Path) -> bool {
+    const DRIVE_REMOTE: u32 = 4;
+    let texto = caminho.to_string_lossy().to_string();
+    let mut letras = texto.chars();
+    let (Some(letra), Some(':')) = (letras.next(), letras.next()) else {
+        // sem letra de unidade (\\servidor\pasta): o processo de administrador alcança o caminho
+        return true;
+    };
+    if !letra.is_ascii_alphabetic() {
+        return true;
+    }
+    let raiz: Vec<u16> = format!("{letra}:\\").encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe { winapi::um::fileapi::GetDriveTypeW(raiz.as_ptr()) != DRIVE_REMOTE }
 }
 
 fn fase_final(valor: &Value) -> bool {
@@ -1234,16 +1296,14 @@ pub fn desinstala(args: &[String]) {
         let _ = std::fs::remove_dir_all(vizinha(&pasta, sufixo));
     }
     crate::izidesk_diario::operador("desinstalação: atalhos e chaves fora; a pasta sai em seguida");
+    // A vez da instalação se solta antes da mensagem (com ela aberta, quem fosse instalar
+    // esperaria à toa). A pasta sai depois que este programa fechar, pegando a vez de novo, e só
+    // se o Operador continuar desinstalado (uma instalação nova feita nesses segundos fica).
+    drop(_vez);
+    apaga_depois_que_eu_fechar(&[pasta.clone()], &[], true);
     mensagem(
         "O IZIDESK Operador foi desinstalado deste computador. As Estações, os favoritos e as configurações de cada técnico continuam guardados.",
     );
-    // Este programa roda de dentro da pasta: ela sai depois que ele fechar, e só se o Operador
-    // continuar desinstalado (uma instalação nova feita nesses segundos fica).
-    let continua_desinstalado = format!(
-        "-not (Test-Path -LiteralPath 'HKLM:\\{}')",
-        CHAVE_DE_DESINSTALAR.replace('\'', "''")
-    );
-    apaga_depois_que_eu_fechar(&[pasta.clone()], Some(continua_desinstalado.as_str()));
 }
 
 /// Fecha os Operadores que rodam da pasta instalada (nunca um portátil): pelo caminho do programa.

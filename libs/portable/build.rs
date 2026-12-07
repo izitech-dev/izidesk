@@ -56,6 +56,8 @@ fn main() {
         // direto da pasta em que foi baixado (Downloads, por exemplo). As DLLs de que ele depende
         // vêm só da pasta do sistema: uma DLL posta ao lado dele não é carregada. Vale do
         // Windows 10 1607 em diante (antes, o Windows ignora a marca).
-        println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
+        if matches!(std::env::var("CARGO_CFG_TARGET_ENV").as_deref(), Ok("msvc")) {
+            println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
+        }
     }
 }
