@@ -97,6 +97,12 @@ pub fn core_main() -> Option<CoreMainAction> {
         }
         i += 1;
     }
+    // IZIDESK Operador instalado (07/12/2026): `--izidesk-espera <pid>` espera o Operador anterior
+    // fechar (o portátil que acabou de instalar) e segue como uma abertura normal.
+    #[cfg(windows)]
+    if config::is_outgoing_only() {
+        crate::izidesk_operador_instala::trata_a_espera(&mut args);
+    }
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     if args.is_empty() {
         #[cfg(target_os = "linux")]
@@ -223,6 +229,12 @@ pub fn core_main() -> Option<CoreMainAction> {
     // IZIDESK Cliente: uma cópia baixada, aberta num computador que já tem o IZIDESK instalado.
     // Se o instalado for igual ou mais novo, ele é aberto e esta cópia sai; se esta for mais
     // nova, ela não atende (o instalado continua atendendo) e a janela oferece Atualizar.
+    // IZIDESK Operador (07/12/2026, decisão do dono): o portátil aberto num computador que já tem o
+    // Operador instalado abre o instalado e sai. Uma versão só por computador.
+    #[cfg(windows)]
+    if args.is_empty() && config::is_outgoing_only() && crate::izidesk_operador_instala::abre_o_instalado_se_houver() {
+        return None;
+    }
     #[cfg(windows)]
     if args.is_empty() {
         match crate::izidesk::situacao_da_copia() {
@@ -346,6 +358,19 @@ pub fn core_main() -> Option<CoreMainAction> {
                     std::process::exit(1);
                 }
                 std::process::exit(crate::izidesk_atualiza::aplica());
+            } else if args[0] == crate::izidesk_operador_instala::ARG_INSTALA {
+                // IZIDESK Operador (07/12/2026): rodando como administrador, instala (ou atualiza)
+                // em Program Files a partir da pasta deste programa, e conta o andamento.
+                if config::is_outgoing_only() {
+                    crate::izidesk_operador_instala::instala_pelo_argumento(&args);
+                }
+                return None;
+            } else if args[0] == crate::izidesk_operador_instala::ARG_DESINSTALA {
+                // IZIDESK Operador: o Desinstalar de Configurações › Aplicativos.
+                if config::is_outgoing_only() {
+                    crate::izidesk_operador_instala::desinstala();
+                }
+                return None;
             } else if args[0] == "--izidesk-vigia" {
                 // IZIDESK (Fase 3): a versão anterior, copiada com outro nome, numa tarefa do
                 // sistema: espera o sinal de vida da versão nova e, sem ele, volta a anterior.

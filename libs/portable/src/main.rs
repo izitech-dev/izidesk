@@ -26,6 +26,16 @@ const IZIDESK_PACOTE_ENV_KEY: &str = "IZIDESK_PACOTE";
 #[cfg(windows)]
 const SET_FOREGROUND_WINDOW_ENV_KEY: &str = "SET_FOREGROUND_WINDOW";
 
+/// IZIDESK (07/12/2026): a pessoa abriu o programa (ou o Operador se reabriu depois de
+/// atualizar). Só então os avisos aparecem: rodando pelo sistema (a atualização da Estação),
+/// uma janela de aviso ficaria esperando um clique que ninguém dá.
+static INTERATIVO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// O nome que a pessoa conhece: "IZIDESK Operador" ou "IZIDESK".
+fn nome_exibido(exe: &str) -> String {
+    app_dir_name(exe).replace('-', " ")
+}
+
 // The extraction directory follows whatever executable the payload asks for, so a
 // custom client gets its own directory instead of sharing RustDesk's. Falls back to
 // APP_PREFIX when no package is injected, which keeps stock builds unchanged.
@@ -223,8 +233,31 @@ fn setup(
     }
     let mut metadata_paths = reader.package_paths.clone();
     metadata_paths.extend(remove_dropped_package_files(&dir, &reader.package_paths));
-    for file in reader.files.iter() {
-        file.write_to_file(&dir);
+    // IZIDESK (07/12/2026): cada arquivo tem de ficar certo. Um arquivo preso (o programa anterior
+    // ainda aberto) ganha até 10 segundos; continuando preso, nada abre e a marca da versão NÃO é
+    // gravada: abrir de novo, com o anterior fechado, termina o trabalho. Antes, o erro era
+    // ignorado e a marca gravada mesmo assim: a pasta dizia "versão nova" com arquivos da antiga.
+    let inicio = std::time::Instant::now();
+    loop {
+        let certos = reader
+            .files
+            .iter()
+            .fold(true, |certos, file| file.write_to_file(&dir) && certos);
+        if certos {
+            break;
+        }
+        if inicio.elapsed() > std::time::Duration::from_secs(10) {
+            eprintln!("some files are still locked; not starting");
+            #[cfg(windows)]
+            if INTERATIVO.load(std::sync::atomic::Ordering::SeqCst) {
+                win::avisa(&format!(
+                    "O {} anterior ainda está aberto e segura os arquivos do programa. Feche-o (confira no Gerenciador de Tarefas) e abra de novo.",
+                    nome_exibido(&reader.exe)
+                ));
+            }
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
     }
     write_meta(&dir, ts, &metadata_paths);
     #[cfg(windows)]
@@ -325,10 +358,16 @@ fn main() -> Result<(), String> {
         }
         i += 1;
     }
-    // IZIDESK (amostra operador-atualiza-v1): o Operador que acabou de se atualizar abre esta
-    // versão com "--izidesk-espera <pid>" e fecha. A pasta descompactada é a mesma: espera ele
-    // fechar (até 60 s) antes de descompactar. Passou do prazo, não abre nada (ele ainda estaria
-    // usando os arquivos). O argumento não vai adiante.
+    // IZIDESK: aberto pela pessoa (sem argumentos) ou pelo Operador que está se atualizando: os
+    // avisos podem aparecer na tela.
+    INTERATIVO.store(
+        args.is_empty() || args.first().map_or(false, |a| a == "--izidesk-espera"),
+        std::sync::atomic::Ordering::SeqCst,
+    );
+    // IZIDESK (amostras operador-atualiza-v1 e operador-instalado-v1): o Operador que está se
+    // atualizando abre esta versão com "--izidesk-espera <pid>" e fecha. Espera ele fechar (até
+    // 60 s) antes de descompactar. Passou do prazo, não abre nada (ele ainda estaria usando os
+    // arquivos) e avisa. O argumento não vai adiante.
     #[cfg(windows)]
     if args.first().map_or(false, |a| a == "--izidesk-espera") {
         let pid = args.get(1).and_then(|p| p.trim().parse::<u32>().ok());
@@ -336,6 +375,10 @@ fn main() -> Result<(), String> {
         args.drain(..fim);
         if let Some(pid) = pid {
             if !win::espera_o_processo(pid, std::time::Duration::from_secs(60)) {
+                win::avisa(&format!(
+                    "O {} anterior não fechou a tempo. Feche-o (confira no Gerenciador de Tarefas) e abra de novo.",
+                    nome_exibido(&arg_exe)
+                ));
                 return Ok(());
             }
         }
@@ -405,6 +448,14 @@ mod win {
             )
         }
         .map_err(std::io::Error::other)
+    }
+
+    /// IZIDESK: um aviso na tela, com o nome do programa no título.
+    pub(super) fn avisa(texto: &str) {
+        use winapi::um::winuser::{MessageBoxW, MB_ICONWARNING, MB_OK};
+        let largo = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+        let (t, c) = (largo(texto), largo("IZIDESK"));
+        unsafe { MessageBoxW(std::ptr::null_mut(), t.as_ptr(), c.as_ptr(), MB_OK | MB_ICONWARNING) };
     }
 
     /// IZIDESK: espera o processo [pid] fechar, até [prazo]. Devolve false se ele seguir vivo.

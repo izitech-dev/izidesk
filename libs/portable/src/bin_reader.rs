@@ -209,28 +209,40 @@ impl BinaryData {
         buf
     }
 
-    pub fn write_to_file(&self, prefix: &Path) {
+    /// Grava o arquivo (se o que está no disco não for igual) e diz se ele ficou certo.
+    ///
+    /// IZIDESK (07/12/2026): antes, um erro ao gravar era ignorado, e o empacotador seguia como se
+    /// tivesse dado certo. Com o Operador anterior ainda aberto, um arquivo preso ficava da versão
+    /// antiga dentro da pasta da versão nova, e o programa abria na versão antiga (o loop do
+    /// "Atualizar" no Operador 2.0.0.31). Agora quem chama sabe e decide.
+    pub fn write_to_file(&self, prefix: &Path) -> bool {
         let p = prefix.join(&self.path);
         if let Some(parent) = p.parent() {
             if !parent.exists() {
                 let _ = fs::create_dir_all(parent);
             }
         }
+        let md5_record = String::from_utf8_lossy(self.md5_code);
         if p.exists() {
             // check md5
             let f = fs::read(p.clone()).unwrap_or_default();
             let digest = format!("{:x}", md5::compute(&f));
-            let md5_record = String::from_utf8_lossy(self.md5_code);
             if digest == md5_record {
                 // same, skip this file
                 println!("skip {}", &self.path);
-                return;
+                return true;
             } else {
                 println!("writing {}", p.display());
                 println!("{} -> {}", md5_record, digest)
             }
         }
-        let _ = fs::write(p, self.decompress());
+        match fs::write(&p, self.decompress()) {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("failed to write {}: {}", p.display(), e);
+                false
+            }
+        }
     }
 }
 

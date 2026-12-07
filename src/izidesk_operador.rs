@@ -248,27 +248,25 @@ pub fn rotulo_da_estacao(id_do_motor: &str) -> Option<String> {
 
 // ---------------------------------------------------------------- a atualização do Operador
 //
-// O Operador se atualiza com um clique (amostra operador-atualiza-v1). A janela pergunta, ao
-// abrir e a cada hora, qual é a versão Estável do Operador (`versao_nova`). Havendo uma mais nova,
-// o cabeçalho mostra o botão Atualizar; o clique do técnico liga `comeca_atualizacao`, que baixa,
-// confere (tamanho, SHA-256 e a assinatura da IZITECH, que cobre o número da versão) e troca o
-// próprio arquivo (o pacote, no mesmo lugar e com o mesmo nome; uma cópia do atual fica ao lado
-// como "<nome>.anterior.exe"). A janela acompanha por `situacao_da_atualizacao` e, no fim, chama
-// `reabre`: o pacote novo abre com "--izidesk-espera <pid>", espera este programa fechar e só
-// então se descompacta (libs/portable).
+// Desde 07/12/2026 (amostras operador-instalado-v1 e canal-2.0-v6) SÓ O OPERADOR INSTALADO SE
+// ATUALIZA. A janela pergunta, ao abrir e a cada hora, qual versão ele deve ter (`versao_nova`):
+// ele se apresenta (o número da instalação, o nome do computador e a conta do Windows) e recebe a
+// versão do Canal dele, Estável ou Homologação. Havendo uma mais nova, o cabeçalho mostra o botão
+// Atualizar; o clique do técnico liga `comeca_atualizacao`, que baixa o pacote para a pasta
+// temporária e confere (tamanho, SHA-256 e a assinatura da IZITECH, que cobre o número da versão).
+// A janela acompanha por `situacao_da_atualizacao` e, no fim, chama `instala_a_versao_nova`: o
+// pacote, conferido de novo do disco, abre como administrador (o Windows pede a permissão), espera
+// este programa fechar e instala (`izidesk_operador_instala`). O portátil não se atualiza: ele
+// oferece o Instalar.
 //
-// O que a auditoria de 06/12/2026 deixou como regra:
+// O que a auditoria de 06/12/2026 deixou como regra, e continua valendo:
 // - o Cancelar do técnico e cada passo do trabalho passam pela mesma trava (ANDAMENTO): ou o
-//   passo vê o Cancelar, ou o Cancelar chega tarde ("tarde") e a troca segue até o fim;
+//   passo vê o Cancelar, ou o Cancelar chega tarde ("tarde");
 // - um trabalho por vez (VEZ): o segundo espera o primeiro apagar o que deixou pela metade;
 // - a janela manda a versão que mostrou, e só ela é baixada;
-// - o arquivo é conferido de novo, do disco, antes da troca;
-// - o pacote atual só sai do lugar quando o novo toma o lugar dele, de uma vez: o caminho do
-//   atalho nunca fica sem arquivo;
-// - a frase do erro é só o motivo; a janela completa ("Nada foi trocado...") quando `intacto`.
+// - o arquivo é conferido de novo, do disco, antes de abrir como administrador;
+// - a frase do erro é só o motivo; a janela completa ("Nada foi trocado...").
 
-/// O caminho do pacote que a pessoa abriu (o empacotador passa o caminho dele ao programa).
-const VARIAVEL_DO_PACOTE: &str = "IZIDESK_PACOTE";
 /// O mesmo teto da Estação: nenhum Operador chega perto disso.
 const TAMANHO_MAXIMO: u64 = 300 * 1024 * 1024;
 const CANCELADA: &str = "cancelada";
@@ -283,7 +281,7 @@ fn numero_da_versao(versao: &str) -> u64 {
         .unwrap_or(0)
 }
 
-/// A Estável que a janela mostrou por último. O SHA-256 e a assinatura ficam aqui: a janela não
+/// A versão que a janela mostrou por último. O SHA-256 e a assinatura ficam aqui: a janela não
 /// precisa deles.
 #[derive(Clone)]
 struct Oferta {
@@ -296,15 +294,14 @@ struct Oferta {
 static OFERTA_DO_OPERADOR: std::sync::Mutex<Option<Oferta>> = std::sync::Mutex::new(None);
 
 struct Andamento {
-    /// "", "baixando", "conferindo", "trocando", "pronta" ou "erro".
+    /// "", "baixando", "conferindo", "pronta" ou "erro".
     fase: &'static str,
     versao: String,
     baixado: u64,
     total: u64,
     erro: String,
-    /// A troca pode ter deixado o arquivo do Operador diferente do que era: a janela não diz
-    /// "Nada foi trocado".
-    mexeu: bool,
+    /// o SHA-256 do pacote baixado e conferido, para conferir de novo antes de instalar
+    sha256: String,
 }
 
 impl Andamento {
@@ -314,7 +311,7 @@ impl Andamento {
         baixado: 0,
         total: 0,
         erro: String::new(),
-        mexeu: false,
+        sha256: String::new(),
     };
 }
 
@@ -341,59 +338,55 @@ fn segue(fase: &'static str, baixado: u64) -> Result<(), String> {
     Ok(())
 }
 
-fn pacote() -> Option<std::path::PathBuf> {
-    let caminho = std::path::PathBuf::from(std::env::var_os(VARIAVEL_DO_PACOTE)?);
-    let nome = caminho.file_name()?.to_string_lossy().to_lowercase();
-    (caminho.is_absolute() && caminho.is_file() && nome.ends_with(".exe")).then_some(caminho)
+/// A pasta das atualizações baixadas, na pasta temporária do técnico.
+fn pasta_das_atualizacoes() -> std::path::PathBuf {
+    std::env::temp_dir().join("IZIDESK-Operador-Atualizacao")
 }
 
-/// A versão Estável do Operador, comparada com a deste computador. Devolve
-/// `{"ok":true,"minha":…,"temNova":…,"estavel":{versao,bytes,notas}|null}` ou `{"ok":false,…}`.
+/// O pacote de uma versão. O nome tem de ser o do programa: o empacotador escolhe a pasta pelo nome.
+fn pacote_baixado(versao: &str) -> std::path::PathBuf {
+    pasta_das_atualizacoes()
+        .join(versao)
+        .join(format!("{}.exe", crate::get_app_name()))
+}
+
+/// A versão que este Operador deve ter, comparada com a dele. Devolve
+/// `{"ok":true,"modo":…,"minha":…,"temNova":…,"canal":…,"estavel":{versao,bytes,notas}|null}` ou
+/// `{"ok":false,…}`. O portátil não pergunta: `modo` "portatil", sem versão nova.
 #[tokio::main(flavor = "current_thread")]
 pub async fn versao_nova() -> String {
     let minha = versao();
-    // Aberto sem o pacote (o programa descompactado, direto): não há arquivo para trocar.
-    if pacote().is_none() {
-        static AVISO: std::sync::Once = std::sync::Once::new();
-        AVISO.call_once(|| {
-            log::info!(
-                "IZIDESK Operador: aberto sem o pacote; a atualização com um clique fica desligada"
-            );
-        });
+    let modo = crate::izidesk_operador_instala::modo();
+    if modo != "instalado" {
         if let Ok(mut guardada) = OFERTA_DO_OPERADOR.lock() {
             *guardada = None;
         }
-        return json!({ "ok": true, "minha": minha, "temNova": false, "estavel": null })
+        return json!({ "ok": true, "modo": modo, "minha": minha, "temNova": false, "estavel": null })
             .to_string();
     }
-    let resposta = pergunta(
-        "/api/public/izidesk/v2/operator/versao",
-        if crate::izidesk_atualiza::eh_versao(&minha) {
-            json!({ "versao": minha })
-        } else {
-            json!({})
-        },
-    )
-    .await;
-    let Ok(mut dados) = serde_json::from_str::<Value>(&resposta) else {
+    let (computador, usuario) = crate::izidesk_operador_instala::computador_e_usuario();
+    let mut corpo = json!({ "computador": computador, "usuario": usuario });
+    if crate::izidesk_atualiza::eh_versao(&minha) {
+        corpo["versao"] = json!(minha);
+    }
+    match crate::izidesk_operador_instala::numero_da_instalacao() {
+        Some(numero) => corpo["instalacao"] = json!(numero),
+        None => log::warn!("IZIDESK Operador: instalado sem o número da instalação; pergunta pela Estável"),
+    }
+    let resposta = pergunta("/api/public/izidesk/v2/operator/versao", corpo).await;
+    let Ok(dados) = serde_json::from_str::<Value>(&resposta) else {
         return falha(SEM_RESPOSTA);
     };
     if dados["ok"].as_bool() != Some(true) {
         return resposta;
     }
+    // O alvo deste Operador (a Plataforma de antes de 07/12/2026 só manda `estavel`).
+    let mut alvo = if dados["alvo"].is_object() { dados["alvo"].clone() } else { dados["estavel"].clone() };
     let oferta = Oferta {
-        versao: dados["estavel"]["versao"].as_str().unwrap_or_default().trim().to_owned(),
-        bytes: dados["estavel"]["bytes"].as_u64().unwrap_or(0),
-        sha256: dados["estavel"]["sha256"]
-            .as_str()
-            .unwrap_or_default()
-            .trim()
-            .to_lowercase(),
-        assinatura: dados["estavel"]["assinatura"]
-            .as_str()
-            .unwrap_or_default()
-            .trim()
-            .to_owned(),
+        versao: alvo["versao"].as_str().unwrap_or_default().trim().to_owned(),
+        bytes: alvo["bytes"].as_u64().unwrap_or(0),
+        sha256: alvo["sha256"].as_str().unwrap_or_default().trim().to_lowercase(),
+        assinatura: alvo["assinatura"].as_str().unwrap_or_default().trim().to_owned(),
     };
     let tem_nova = crate::izidesk_atualiza::eh_versao(&oferta.versao)
         && numero_da_versao(&oferta.versao) > numero_da_versao(&minha)
@@ -406,17 +399,24 @@ pub async fn versao_nova() -> String {
     if let Ok(mut guardada) = OFERTA_DO_OPERADOR.lock() {
         *guardada = if tem_nova { Some(oferta) } else { None };
     }
-    dados["minha"] = json!(minha);
-    dados["temNova"] = json!(tem_nova);
-    if let Some(o) = dados["estavel"].as_object_mut() {
+    if let Some(o) = alvo.as_object_mut() {
         o.remove("sha256");
         o.remove("assinatura");
     }
-    dados.to_string()
+    let canal = dados["canal"].as_str().unwrap_or("STABLE").to_owned();
+    json!({
+        "ok": true,
+        "modo": modo,
+        "minha": minha,
+        "temNova": tem_nova,
+        "canal": canal,
+        "estavel": alvo,
+    })
+    .to_string()
 }
 
 /// Cancela o download em andamento (o arquivo pela metade é apagado; o Operador não muda).
-/// Devolve "tarde" quando a troca já começou: ela segue até o fim.
+/// Devolve "tarde" quando o pacote já está pronto.
 pub fn cancela_atualizacao() -> String {
     let a = andamento();
     match a.fase {
@@ -424,23 +424,22 @@ pub fn cancela_atualizacao() -> String {
             CANCELA.store(true, std::sync::atomic::Ordering::SeqCst);
             "ok".to_owned()
         }
-        "trocando" | "pronta" => "tarde".to_owned(),
+        "pronta" => "tarde".to_owned(),
         _ => "ok".to_owned(),
     }
 }
 
-/// `{"fase","versao","baixado","total","erro","intacto"}`, para a janela acompanhar.
+/// `{"fase","versao","baixado","total","erro","intacto"}`, para a janela acompanhar. Até a
+/// permissão do Windows, nada é trocado: `intacto` é sempre verdadeiro aqui.
 pub fn situacao_da_atualizacao() -> String {
     let a = andamento();
-    // A janela não separa a troca da conferência.
-    let fase = if a.fase == "trocando" { "conferindo" } else { a.fase };
     json!({
-        "fase": fase,
+        "fase": a.fase,
         "versao": a.versao,
         "baixado": a.baixado,
         "total": a.total,
         "erro": a.erro,
-        "intacto": !a.mexeu,
+        "intacto": true,
     })
     .to_string()
 }
@@ -448,11 +447,14 @@ pub fn situacao_da_atualizacao() -> String {
 /// Começa a atualização para a versão que a janela mostrou (o clique do técnico). Devolve "ok"
 /// ou o motivo de não começar.
 pub fn comeca_atualizacao(versao_mostrada: &str) -> String {
+    if !crate::izidesk_operador_instala::este_e_o_instalado() {
+        return "Só o IZIDESK Operador instalado se atualiza.".to_owned();
+    }
     let versao_mostrada = versao_mostrada.trim();
     let guardada = OFERTA_DO_OPERADOR.lock().ok().and_then(|o| o.clone());
     let oferta = {
         let mut a = andamento();
-        if matches!(a.fase, "baixando" | "conferindo" | "trocando" | "pronta") {
+        if matches!(a.fase, "baixando" | "conferindo" | "pronta") {
             if a.versao != versao_mostrada {
                 return format!("Já há uma atualização para a {} em andamento.", a.versao);
             }
@@ -464,7 +466,7 @@ pub fn comeca_atualizacao(versao_mostrada: &str) -> String {
             Some(o) if o.versao == versao_mostrada => o,
             Some(o) => {
                 return format!(
-                    "A versão Estável mudou na Plataforma (agora é a {}). Feche esta janela e clique em Atualizar de novo.",
+                    "A versão do Canal mudou na Plataforma (agora é a {}). Feche esta janela e clique em Atualizar de novo.",
                     o.versao
                 )
             }
@@ -481,7 +483,7 @@ pub fn comeca_atualizacao(versao_mostrada: &str) -> String {
     };
     std::thread::spawn(move || {
         let _vez = VEZ.lock().unwrap_or_else(|e| e.into_inner());
-        match baixa_e_troca(&oferta) {
+        match baixa_e_confere(&oferta) {
             Ok(()) => {}
             Err(erro) if erro == CANCELADA => {
                 crate::izidesk_diario::operador(&format!(
@@ -503,13 +505,9 @@ pub fn comeca_atualizacao(versao_mostrada: &str) -> String {
     "ok".to_owned()
 }
 
-fn baixa_e_troca(oferta: &Oferta) -> Result<(), String> {
-    let Some(pacote) = pacote() else {
-        return Err("Não deu para achar o arquivo do Operador.".to_owned());
-    };
-    let Some(pasta) = pacote.parent().map(|p| p.to_path_buf()) else {
-        return Err("Não deu para achar a pasta do Operador.".to_owned());
-    };
+/// Baixa o pacote para a pasta temporária e confere: a assinatura da oferta, o tamanho e o
+/// SHA-256 no caminho, e o SHA-256 de novo, do disco.
+fn baixa_e_confere(oferta: &Oferta) -> Result<(), String> {
     if !crate::izidesk_atualiza::assinatura_confere(
         "operador",
         &oferta.versao,
@@ -518,36 +516,31 @@ fn baixa_e_troca(oferta: &Oferta) -> Result<(), String> {
     ) {
         return Err("A assinatura da versão nova não confere.".to_owned());
     }
-    // A pasta deixa gravar? (Arquivos de Programas sem permissão, por exemplo, não deixa.)
-    let teste = pasta.join(format!(".izidesk-operador-teste-{}", std::process::id()));
-    if std::fs::write(&teste, b"ok").is_err() {
-        return Err(
-            "A pasta onde o Operador está não deixa gravar. Mova o arquivo para uma pasta sua (a Área de Trabalho, por exemplo)."
-                .to_owned(),
-        );
-    }
-    std::fs::remove_file(&teste).ok();
-
-    let stem = pacote
-        .file_stem()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_else(|| "IZIDESK-Operador".to_owned());
-    let novo = pasta.join(format!("{stem}.novo"));
-    // A sobra de uma tentativa que caiu no meio.
-    std::fs::remove_file(&novo).ok();
+    // As sobras de outras tentativas saem; a pasta fica só com esta versão.
+    let _ = std::fs::remove_dir_all(pasta_das_atualizacoes());
+    let final_ = pacote_baixado(&oferta.versao);
+    let Some(pasta) = final_.parent().map(|p| p.to_path_buf()) else {
+        return Err("Não deu para achar a pasta temporária.".to_owned());
+    };
+    std::fs::create_dir_all(&pasta)
+        .map_err(|e| format!("Não deu para gravar na pasta temporária ({e})."))?;
+    let novo = final_.with_extension("novo");
     let conferido = baixa(oferta, &novo).and_then(|()| {
-        // De novo, do disco: o que vai tomar o lugar é exatamente o que foi conferido.
         if crate::izidesk_atualiza::sha256_do_arquivo(&novo) != oferta.sha256 {
-            return Err("O arquivo baixado mudou no disco antes da troca.".to_owned());
+            return Err("O arquivo baixado mudou no disco depois de conferido.".to_owned());
         }
-        // Daqui em diante o Cancelar chega tarde.
-        segue("trocando", oferta.bytes)
+        std::fs::rename(&novo, &final_).map_err(|e| format!("Não deu para guardar o pacote baixado ({e})."))
     });
     if let Err(erro) = conferido {
-        std::fs::remove_file(&novo).ok();
+        let _ = std::fs::remove_file(&novo);
         return Err(erro);
     }
-    troca(&pacote, &pasta, &stem, &novo, oferta)
+    let mut a = andamento();
+    a.fase = "pronta";
+    a.baixado = a.total;
+    a.sha256 = oferta.sha256.clone();
+    crate::izidesk_diario::operador(&format!("atualização: a {} foi baixada e conferida", oferta.versao));
+    Ok(())
 }
 
 /// Baixa a versão para `novo`, conferindo o tamanho e o SHA-256 no caminho.
@@ -563,11 +556,16 @@ async fn baixa(oferta: &Oferta, novo: &std::path::Path) -> Result<(), String> {
     let cliente = crate::hbbs_http::create_http_client_async_with_url_strict(&url)
         .await
         .map_err(|_| SEM_RESPOSTA.to_owned())?;
+    // O número da instalação diz à Plataforma o Canal deste Operador (Estável ou Homologação).
+    let mut corpo = json!({ "operatorKey": chave, "versao": oferta.versao });
+    if let Some(numero) = crate::izidesk_operador_instala::numero_da_instalacao() {
+        corpo["instalacao"] = json!(numero);
+    }
     let envio = cliente
         .post(&url)
         .header("Content-Type", "application/json")
         .header("User-Agent", format!("IZIDESK-Operador/{}", versao()))
-        .body(json!({ "operatorKey": chave, "versao": oferta.versao }).to_string())
+        .body(corpo.to_string())
         .send();
     let mut resposta = match tokio::time::timeout(PRAZO_SEM_DADOS, envio).await {
         Ok(Ok(r)) => r,
@@ -575,7 +573,7 @@ async fn baixa(oferta: &Oferta, novo: &std::path::Path) -> Result<(), String> {
     };
     let estado = resposta.status().as_u16();
     if estado != 200 {
-        // A frase de recusa vem pronta da Plataforma (chave vencida, versão que saiu da Estável...).
+        // A frase de recusa vem pronta da Plataforma (chave vencida, versão que saiu do Canal...).
         let texto = tokio::time::timeout(PRAZO_SEM_DADOS, resposta.text())
             .await
             .ok()
@@ -591,7 +589,7 @@ async fn baixa(oferta: &Oferta, novo: &std::path::Path) -> Result<(), String> {
         });
     }
     let mut arquivo = std::fs::File::create(novo)
-        .map_err(|e| format!("Não deu para gravar na pasta do Operador ({e})."))?;
+        .map_err(|e| format!("Não deu para gravar na pasta temporária ({e})."))?;
     let mut hash = Sha256::new();
     let mut total: u64 = 0;
     loop {
@@ -609,11 +607,11 @@ async fn baixa(oferta: &Oferta, novo: &std::path::Path) -> Result<(), String> {
         hash.update(&pedaco[..]);
         arquivo
             .write_all(&pedaco[..])
-            .map_err(|e| format!("Não deu para gravar na pasta do Operador ({e})."))?;
+            .map_err(|e| format!("Não deu para gravar na pasta temporária ({e})."))?;
     }
     arquivo
         .sync_all()
-        .map_err(|e| format!("Não deu para gravar na pasta do Operador ({e})."))?;
+        .map_err(|e| format!("Não deu para gravar na pasta temporária ({e})."))?;
     drop(arquivo);
     segue("conferindo", total)?;
     if total != oferta.bytes {
@@ -630,145 +628,35 @@ async fn baixa(oferta: &Oferta, novo: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
-/// A troca: uma cópia do atual fica ao lado ("<nome>.anterior.exe") e o novo toma o lugar do
-/// pacote de uma vez (o Windows troca o arquivo inteiro ou nada). O empacotador não fica aberto
-/// depois de descompactar, então o pacote está livre.
-fn troca(
-    pacote: &std::path::Path,
-    pasta: &std::path::Path,
-    stem: &str,
-    novo: &std::path::Path,
-    oferta: &Oferta,
-) -> Result<(), String> {
-    use crate::izidesk_atualiza::sha256_do_arquivo;
-    let anterior = pasta.join(format!("{stem}.anterior.exe"));
-    std::fs::remove_file(&anterior).ok();
-    if let Err(e) = std::fs::copy(pacote, &anterior) {
-        std::fs::remove_file(novo).ok();
-        return Err(format!("Não deu para guardar uma cópia da versão atual ({e})."));
-    }
-    let digital_de_antes = sha256_do_arquivo(&anterior);
-    if digital_de_antes.is_empty() || sha256_do_arquivo(pacote) != digital_de_antes {
-        std::fs::remove_file(novo).ok();
-        return Err("A cópia da versão atual não conferiu.".to_owned());
-    }
-    // Um antivírus lendo o pacote segura a troca por instantes: até 5 tentativas.
-    let mut falhou = None;
-    for tentativa in 0..5 {
-        match std::fs::rename(novo, pacote) {
-            Ok(()) => {
-                falhou = None;
-                break;
-            }
-            Err(e) => {
-                falhou = Some(e);
-                if tentativa < 4 {
-                    std::thread::sleep(std::time::Duration::from_secs(1));
-                }
-            }
-        }
-    }
-    if let Some(e) = falhou {
-        std::fs::remove_file(novo).ok();
-        // A troca não aconteceu: o pacote tem de ser o de antes. Confere pela impressão digital.
-        if sha256_do_arquivo(pacote) == digital_de_antes {
-            return Err(format!("Não deu para trocar o arquivo do Operador ({e})."));
-        }
-        return Err(volta(pacote, &anterior, &digital_de_antes, "A troca do arquivo não deu certo"));
-    }
-    if sha256_do_arquivo(pacote) != oferta.sha256 {
-        return Err(volta(pacote, &anterior, &digital_de_antes, "O arquivo trocado não conferiu"));
-    }
-    // A versão nova mostra "Operador atualizado" quando abrir.
-    let marca = hbb_common::config::Config::path("izidesk-operador-atualizado");
-    std::fs::write(&marca, &oferta.versao).ok();
-    crate::izidesk_diario::operador(&format!(
-        "atualização: a {} tomou o lugar da {} (a cópia da anterior ficou ao lado, {stem}.anterior.exe)",
-        oferta.versao,
-        versao()
-    ));
-    let mut a = andamento();
-    a.fase = "pronta";
-    a.baixado = a.total;
-    Ok(())
-}
-
-/// Devolve a cópia da versão de antes ao lugar do pacote e confere. Devolve a frase do erro e,
-/// se nem a volta conferiu, marca que o arquivo pode ter mudado.
-fn volta(
-    pacote: &std::path::Path,
-    anterior: &std::path::Path,
-    digital_de_antes: &str,
-    motivo: &str,
-) -> String {
-    use crate::izidesk_atualiza::sha256_do_arquivo;
-    let mut voltou = false;
-    for tentativa in 0..3 {
-        if std::fs::copy(anterior, pacote).is_ok() && sha256_do_arquivo(pacote) == digital_de_antes {
-            voltou = true;
-            break;
-        }
-        if tentativa < 2 {
-            std::thread::sleep(std::time::Duration::from_secs(1));
-        }
-    }
-    if voltou {
-        return format!("{motivo}; a versão de antes voltou ao lugar.");
-    }
-    andamento().mexeu = true;
-    let nome = anterior
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
-    format!(
-        "{motivo} e a versão de antes não voltou sozinha. Abra o Operador pela cópia {nome}, na mesma pasta, e fale com a IZITECH."
-    )
-}
-
-/// Depois da troca: abre o pacote novo com "--izidesk-espera <pid>". Ele espera este programa
-/// fechar (até 60 s) e só então se descompacta e abre. A janela fecha logo depois de chamar (é ela
-/// que encerra as sessões abertas).
-pub fn reabre() -> String {
-    use std::os::windows::process::CommandExt;
-    if andamento().fase != "pronta" {
+/// Depois de baixar e conferir: confere o pacote de novo, do disco, e o abre como administrador
+/// (o Windows pede a permissão). Ele espera este programa fechar e instala. Devolve "ok",
+/// "recusada" (o técnico não deu a permissão; o pacote continua pronto) ou o motivo.
+pub fn instala_a_versao_nova() -> String {
+    let (fase, versao, sha) = {
+        let a = andamento();
+        (a.fase, a.versao.clone(), a.sha256.clone())
+    };
+    if fase != "pronta" {
         return "A versão nova ainda não está pronta.".to_owned();
     }
-    let Some(pacote) = pacote() else {
-        return "Não deu para achar o arquivo do Operador. A versão nova já está no lugar: feche o Operador e abra de novo pelo atalho.".to_owned();
-    };
-    match std::process::Command::new(&pacote)
-        .arg("--izidesk-espera")
-        .arg(std::process::id().to_string())
-        // O pacote novo diz de novo quem ele é ao programa que abrir.
-        .env_remove(VARIAVEL_DO_PACOTE)
-        .creation_flags(0x0000_0008) // DETACHED_PROCESS: segue vivo depois que este fecha
-        .spawn()
-    {
-        Ok(_) => {
-            crate::izidesk_diario::operador("atualização: o pacote novo abriu e espera este fechar");
-            "ok".to_owned()
-        }
-        Err(e) => format!(
-            "Não deu para abrir a versão nova ({e}). Ela já está no lugar: feche o Operador e abra de novo pelo atalho."
-        ),
+    let pacote = pacote_baixado(&versao);
+    if sha.is_empty() || crate::izidesk_atualiza::sha256_do_arquivo(&pacote) != sha {
+        *andamento() = Andamento::PARADO;
+        return "O pacote baixado mudou na pasta temporária. Clique em Atualizar de novo.".to_owned();
     }
+    let resultado = crate::izidesk_operador_instala::instala_o_pacote_baixado(&pacote);
+    if resultado == "ok" {
+        crate::izidesk_diario::operador(&format!(
+            "atualização: o Windows deu a permissão; o pacote da {versao} espera este fechar"
+        ));
+    }
+    resultado
 }
 
-/// A versão nova acabou de abrir depois da atualização: devolve o número uma vez (para o aviso
-/// "Operador atualizado") e apaga a marca.
+/// A marca da instalação ou da atualização, lida uma vez (o instalado mostra o aviso do canto, ou
+/// o erro do que não deu certo).
 pub fn acabou_de_atualizar() -> String {
-    let marca = hbb_common::config::Config::path("izidesk-operador-atualizado");
-    let lida = std::fs::read_to_string(&marca).unwrap_or_default();
-    if lida.is_empty() {
-        return String::new();
-    }
-    std::fs::remove_file(&marca).ok();
-    let minha = versao();
-    if lida.trim() == minha {
-        minha
-    } else {
-        String::new()
-    }
+    crate::izidesk_operador_instala::le_a_marca()
 }
 
 /// O nome de uma sessão no aviso da atualização: o nome da Estação (e a pessoa, numa Estação com

@@ -35,6 +35,9 @@ pub mod izidesk_atualiza;
 /// IZIDESK Operador: o acesso de uma Estação, pedido à Plataforma.
 #[cfg(windows)]
 pub mod izidesk_operador;
+/// IZIDESK Operador instalado: instalar, atualizar, desinstalar (07/12/2026).
+#[cfg(windows)]
+pub mod izidesk_operador_instala;
 /// IZIDESK: o diário, uma linha por etapa do atendimento, nas duas pontas.
 pub mod izidesk_diario;
 /// IZIDESK: dois atendimentos na mesma Estação (um motor por sessão atendida, os "postos").

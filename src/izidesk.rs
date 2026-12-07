@@ -150,6 +150,8 @@ pub fn pasta_de_registro(nome_tecnico: &str) -> String {
         "izidesk-aplica" => instalacao("Atualização automática"),
         "izidesk-vigia" => instalacao("Vigia da atualização"),
         "izidesk-instala-pelo-suporte" => instalacao("Instalar pelo suporte"),
+        "izidesk-instala-operador" => instalacao("Instalar o Operador"),
+        "izidesk-desinstala-operador" => instalacao("Desinstalar o Operador"),
         "import-config" => instalacao("Importar configuração"),
         "install-service" => instalacao("Instalar o serviço"),
         "uninstall-service" => instalacao("Desinstalar o serviço"),

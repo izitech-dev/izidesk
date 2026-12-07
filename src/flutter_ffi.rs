@@ -2865,11 +2865,31 @@ pub fn main_get_common(key: String) -> String {
                 if key == "izidesk-operador-cancela" {
                     return crate::izidesk_operador::cancela_atualizacao();
                 }
-                if key == "izidesk-operador-reabre" {
-                    return crate::izidesk_operador::reabre();
+                // Depois de baixar e conferir: o pacote abre como administrador e instala.
+                if key == "izidesk-operador-instala-a-nova" {
+                    return crate::izidesk_operador::instala_a_versao_nova();
                 }
                 if key == "izidesk-operador-atualizado" {
                     return crate::izidesk_operador::acabou_de_atualizar();
+                }
+                // O Operador instalado (amostra operador-instalado-v1): "instalado" ou "portatil".
+                if key == "izidesk-operador-modo" {
+                    return crate::izidesk_operador_instala::modo().to_owned();
+                }
+                // "<área>|<menu>": instalar a partir do portátil (o Windows pede a permissão).
+                if let Some(pedido) = key.strip_prefix("izidesk-operador-instala:") {
+                    let (area, menu) = pedido.split_once('|').unwrap_or(("1", "1"));
+                    return crate::izidesk_operador_instala::comeca_instalacao(area.trim() != "0", menu.trim() != "0");
+                }
+                if key == "izidesk-operador-instalacao" {
+                    return crate::izidesk_operador_instala::situacao_da_instalacao();
+                }
+                if key == "izidesk-operador-abre-instalado" {
+                    return crate::izidesk_operador_instala::abre_o_instalado_depois_de_instalar();
+                }
+                // O Operador fecha de vez (depois de abrir o instalado ou o pacote novo).
+                if key == "izidesk-operador-encerra" {
+                    crate::izidesk_operador_instala::encerra();
                 }
             }
             // IZIDESK Operador, dois atendimentos na mesma Estação (amostra atendimentos-v1):

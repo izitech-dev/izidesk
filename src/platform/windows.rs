@@ -3166,6 +3166,16 @@ pub fn run_uac(exe: &str, arg: &str) -> ResultType<bool> {
     }
 }
 
+/// IZIDESK Operador instalado (07/12/2026): o atalho (.lnk) em bytes, para gravar direto na Área
+/// de Trabalho pública e no menu Iniciar (o processo já é administrador).
+pub(crate) fn izidesk_atalho_em_bytes(
+    alvo: &str,
+    argumentos: Option<&str>,
+    icone: Option<&str>,
+) -> ResultType<Vec<u8>> {
+    shortcut_bytes(alvo, argumentos, icone)
+}
+
 pub fn check_super_user_permission() -> ResultType<bool> {
     run_uac(
         std::env::current_exe()?

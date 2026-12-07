@@ -1,55 +1,100 @@
-// IZIDESK Operador — a atualização com um clique (amostra aprovada operador-atualiza-v1, 06/12/2026).
+// IZIDESK Operador — instalar e atualizar (amostras aprovadas operador-atualiza-v1, 06/12/2026, e
+// operador-instalado-v1, 07/12/2026).
 //
-// O Operador pergunta à Plataforma, ao abrir e a cada hora, qual é a versão Estável dele (a que o
-// dono escolhe em Serviços › IZIDESK › Atualizações). Sendo mais nova que a deste computador, o
-// canto esquerdo do cabeçalho mostra o botão Atualizar. Nada abre sozinho: quem decide a hora é o
-// técnico. O clique abre a janela de atualização: as duas versões, o que muda, as sessões que
-// serão encerradas, e então o andamento (baixando, conferindo, abrindo de novo). O motor baixa,
-// confere (tamanho, SHA-256 e a assinatura da IZITECH, que cobre o número da versão) e troca o
-// próprio arquivo; um ajudante espera este programa fechar e abre a versão nova, que avisa no
-// canto que foi atualizada.
+// O Operador abre PORTÁTIL (de qualquer pasta) ou INSTALADO (em C:\Program Files\IZIDESK-Operador).
+// - O portátil mostra, no canto esquerdo do cabeçalho, o botão Instalar: a janela diz onde ele
+//   fica, deixa escolher os atalhos e avisa que o Windows pede a permissão de administrador. O
+//   motor abre o próprio programa como administrador, que instala e conta o andamento; no fim o
+//   Operador abre de novo, já instalado, e avisa no canto.
+// - Só o instalado se atualiza. Ele pergunta à Plataforma, ao abrir e a cada hora, qual versão
+//   deve ter (a do Canal dele: Estável ou Homologação). Sendo mais nova, o cabeçalho mostra o botão
+//   Atualizar. Nada abre sozinho: quem decide a hora é o técnico. O motor baixa e confere (tamanho,
+//   SHA-256 e a assinatura da IZITECH, que cobre o número da versão); o Windows pede a permissão
+//   para instalar; o Operador fecha e abre de novo na versão nova, que avisa no canto.
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/izidesk_operador_visual.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 
-/// A versão Estável do Operador, quando é mais nova que a deste computador.
+/// A versão que este Operador deve ter, quando é mais nova que a dele.
 class IzVersaoNova {
   final String versao;
   final String minha;
   final int bytes;
   final List<String> notas;
+
+  /// veio da Homologação (o computador está nesse Canal na Plataforma)
+  final bool homologacao;
   const IzVersaoNova(
-      {required this.versao, required this.minha, required this.bytes, required this.notas});
+      {required this.versao,
+      required this.minha,
+      required this.bytes,
+      required this.notas,
+      this.homologacao = false});
 }
 
-/// Há versão nova: o cabeçalho mostra o botão Atualizar.
+/// "instalado" ou "portatil" (null enquanto o motor não respondeu).
+final ValueNotifier<String?> izideskModoDoOperador = ValueNotifier<String?>(null);
+
+/// Há versão nova: o cabeçalho do instalado mostra o botão Atualizar.
 final ValueNotifier<IzVersaoNova?> izideskVersaoNova = ValueNotifier<IzVersaoNova?>(null);
 
-/// A versão que acabou de ser instalada: o aviso "Operador atualizado" no canto (some sozinho).
-final ValueNotifier<String?> izideskOperadorAtualizado = ValueNotifier<String?>(null);
+/// O aviso do canto depois de instalar ou de atualizar (some sozinho).
+class IzAvisoDoCanto {
+  final String titulo;
+  final String texto;
+  const IzAvisoDoCanto(this.titulo, this.texto);
+}
+
+final ValueNotifier<IzAvisoDoCanto?> izideskOperadorAtualizado = ValueNotifier<IzAvisoDoCanto?>(null);
 
 const String _kTag = 'izidesk-operador-atualizar';
+const String _kTagInstalar = 'izidesk-operador-instalar';
+const String _kPasta = r'C:\Program Files\IZIDESK-Operador';
 bool _vigiando = false;
+
+void _mostraNoCanto(IzAvisoDoCanto aviso) {
+  izideskOperadorAtualizado.value = aviso;
+  Future.delayed(const Duration(seconds: 8), () {
+    if (izideskOperadorAtualizado.value == aviso) izideskOperadorAtualizado.value = null;
+  });
+}
 
 /// Ao abrir a janela do programa e a cada hora. Chamar mais de uma vez não liga outro relógio.
 void izideskVigiaAVersaoNova() {
   if (_vigiando) return;
   _vigiando = true;
-  _confere();
-  Timer.periodic(const Duration(hours: 1), (_) => _confere());
-  bind.mainGetCommon(key: 'izidesk-operador-atualizado').then((versao) {
-    if (versao.isEmpty) return;
-    izideskDiario('atualização: o Operador abriu na versão $versao');
-    izideskOperadorAtualizado.value = versao;
-    Future.delayed(const Duration(seconds: 8), () {
-      if (izideskOperadorAtualizado.value == versao) izideskOperadorAtualizado.value = null;
-    });
+  bind.mainGetCommon(key: 'izidesk-operador-modo').then((modo) {
+    izideskModoDoOperador.value = modo == 'instalado' ? 'instalado' : 'portatil';
+    if (modo != 'instalado') return;
+    _confere();
+    Timer.periodic(const Duration(hours: 1), (_) => _confere());
+  }).catchError((_) {});
+  bind.mainGetCommon(key: 'izidesk-operador-atualizado').then((texto) {
+    if (texto.isEmpty) return;
+    final m = jsonDecode(texto);
+    if (m is! Map) return;
+    final versao = (m['versao'] ?? '').toString();
+    switch ((m['tipo'] ?? '').toString()) {
+      case 'instalado':
+        izideskDiario('instalação: o Operador instalado abriu na versão $versao');
+        _mostraNoCanto(IzAvisoDoCanto(
+            'IZIDESK Operador instalado', 'Versão $versao. Daqui em diante, ele recebe as atualizações.'));
+        break;
+      case 'atualizado':
+        izideskDiario('atualização: o Operador abriu na versão $versao');
+        _mostraNoCanto(IzAvisoDoCanto('Operador atualizado', 'Esta é a versão $versao.'));
+        break;
+      case 'falhou':
+        final motivo = (m['motivo'] ?? '').toString();
+        izideskDiario('atualização: a instalação não deu certo ($motivo); o Operador segue na $versao');
+        _abreFalhaDaInstalacao(motivo, versao);
+        break;
+    }
   }).catchError((_) {});
 }
 
@@ -75,9 +120,11 @@ Future<void> _confere() async {
       minha: (r['minha'] ?? '').toString(),
       bytes: e['bytes'] is int ? e['bytes'] as int : 0,
       notas: notas,
+      homologacao: r['canal'] == 'HOMOLOG',
     );
     if (izideskVersaoNova.value?.versao != nova.versao) {
-      izideskDiario('atualização: há a versão ${nova.versao} (este computador: ${nova.minha})');
+      izideskDiario('atualização: há a versão ${nova.versao}'
+          '${nova.homologacao ? ' (Homologação)' : ''} (este computador: ${nova.minha})');
     }
     izideskVersaoNova.value = nova;
   } catch (_) {}
@@ -85,7 +132,7 @@ Future<void> _confere() async {
 
 // ---------------------------------------------------------------- o botão do cabeçalho
 
-/// O botão Atualizar, no canto esquerdo do cabeçalho (vazio até aqui). Só aparece com versão nova.
+/// O canto esquerdo do cabeçalho: Instalar (no portátil) ou Atualizar (no instalado, com versão nova).
 class IzideskBotaoAtualizar extends StatelessWidget {
   /// Os nomes das Estações com sessão aberta nesta janela (a janela avisa que serão encerradas).
   final List<String> Function() sessoesAbertas;
@@ -93,49 +140,87 @@ class IzideskBotaoAtualizar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<IzVersaoNova?>(
-      valueListenable: izideskVersaoNova,
-      builder: (context, nova, _) {
-        if (nova == null) return const SizedBox.shrink();
-        final c = IzCores.of(context);
-        return Tooltip(
-          message: 'Versão nova: ${nova.versao} · este computador: ${nova.minha}',
-          waitDuration: const Duration(milliseconds: 350),
-          child: IzSobre(
-            aoTocar: () => izideskAbreAtualizar(nova, sessoesAbertas()),
-            builder: (sobre) {
-              final tinta = sobre ? izideskTintaSobreCor(c) : c.ciano;
-              return Container(
-                height: 36,
-                padding: const EdgeInsets.only(left: 11, right: 14),
-                decoration: BoxDecoration(
-                  color: sobre ? c.ciano : c.cianoSuave,
-                  borderRadius: BorderRadius.circular(999),
-                  border: Border.all(color: c.ciano, width: 1),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    izIcone('baixar', 16, tinta),
-                    const SizedBox(width: 7),
-                    Text('Atualizar', style: izTexto(13.4, tinta, w: FontWeight.w700)),
-                  ],
-                ),
-              );
-            },
-          ),
+    return ValueListenableBuilder<String?>(
+      valueListenable: izideskModoDoOperador,
+      builder: (context, modo, _) {
+        if (modo == 'portatil') return _BotaoInstalar(sessoesAbertas: sessoesAbertas);
+        if (modo != 'instalado') return const SizedBox.shrink();
+        return ValueListenableBuilder<IzVersaoNova?>(
+          valueListenable: izideskVersaoNova,
+          builder: (context, nova, _) {
+            if (nova == null) return const SizedBox.shrink();
+            final c = IzCores.of(context);
+            return Tooltip(
+              message: 'Versão nova: ${nova.versao}${nova.homologacao ? ' (Homologação)' : ''}'
+                  ' · este computador: ${nova.minha}',
+              waitDuration: const Duration(milliseconds: 350),
+              child: IzSobre(
+                aoTocar: () => izideskAbreAtualizar(nova, sessoesAbertas()),
+                builder: (sobre) {
+                  final tinta = sobre ? izideskTintaSobreCor(c) : c.ciano;
+                  return Container(
+                    height: 36,
+                    padding: const EdgeInsets.only(left: 11, right: 14),
+                    decoration: BoxDecoration(
+                      color: sobre ? c.ciano : c.cianoSuave,
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: c.ciano, width: 1),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        izIcone('baixar', 16, tinta),
+                        const SizedBox(width: 7),
+                        Text('Atualizar', style: izTexto(13.4, tinta, w: FontWeight.w700)),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            );
+          },
         );
       },
     );
   }
 }
 
-// ---------------------------------------------------------------- a janela de atualização
+/// Instalar é um convite, não um aviso: contorno, sem fundo (amostra operador-instalado-v1).
+class _BotaoInstalar extends StatelessWidget {
+  final List<String> Function() sessoesAbertas;
+  const _BotaoInstalar({Key? key, required this.sessoesAbertas}) : super(key: key);
 
-/// O momento da atualização que a janela mostra.
-enum _Fase { pergunta, baixando, conferindo, abrindo, erro }
+  @override
+  Widget build(BuildContext context) {
+    final c = IzCores.of(context);
+    return Tooltip(
+      message: 'Instalar neste computador: só o instalado recebe as atualizações',
+      waitDuration: const Duration(milliseconds: 350),
+      child: IzSobre(
+        aoTocar: () => izideskAbreInstalar(sessoesAbertas()),
+        builder: (sobre) => Container(
+          height: 36,
+          padding: const EdgeInsets.only(left: 11, right: 14),
+          decoration: BoxDecoration(
+            color: sobre ? c.cianoSuave : c.surf,
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: sobre ? c.ciano : c.linha2, width: 1),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              izIcone('instalar', 16, c.ciano),
+              const SizedBox(width: 7),
+              Text('Instalar', style: izTexto(13.4, sobre ? c.ciano : c.texto2, w: FontWeight.w700)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
 
-String _mb(int bytes) => (bytes / (1024 * 1024)).toStringAsFixed(1).replaceAll('.', ',');
+// ---------------------------------------------------------------- as sessões abertas
 
 /// Uma sessão aberta no programa (em qualquer janela), como o motor a vê.
 class _Sessao {
@@ -171,6 +256,22 @@ Future<List<_Sessao>?> _sessoesDoPrograma() async {
   }
 }
 
+/// O Operador fecha de vez (depois de abrir o instalado ou o pacote novo): as sessões abertas são
+/// encerradas, e nada fica segurando os arquivos dele.
+Future<void> _fechaDeVez() async {
+  await Future.delayed(const Duration(milliseconds: 900));
+  try {
+    await bind.mainGetCommon(key: 'izidesk-operador-encerra');
+  } catch (_) {}
+}
+
+// ---------------------------------------------------------------- a janela de atualização
+
+/// O momento da atualização que a janela mostra.
+enum _Fase { pergunta, baixando, conferindo, instalando, abrindo, erro }
+
+String _mb(int bytes) => (bytes / (1024 * 1024)).toStringAsFixed(1).replaceAll('.', ',');
+
 /// Abre a janela de atualização (o clique no botão Atualizar). [daJanela]: os nomes das Estações
 /// com sessão nesta janela, mostrados até o motor responder com a lista do programa inteiro.
 void izideskAbreAtualizar(IzVersaoNova nova, List<String> daJanela) {
@@ -178,10 +279,8 @@ void izideskAbreAtualizar(IzVersaoNova nova, List<String> daJanela) {
   var baixado = 0;
   var total = nova.bytes;
   var erro = '';
-  // false: a troca pode ter mexido no arquivo (a janela não diz "Nada foi trocado").
-  var intacto = true;
-  // O erro veio depois da troca, ao abrir a versão nova: ela já está no lugar.
-  var depoisDaTroca = false;
+  // O Windows não deu a permissão: o título e o texto do erro são outros (amostra).
+  var recusada = false;
   var sessoes = List<String>.from(daJanela);
   var gravando = <String>[];
   // A janela fechou: nenhum relógio ou resposta atrasada mexe mais nela.
@@ -207,34 +306,44 @@ void izideskAbreAtualizar(IzVersaoNova nova, List<String> daJanela) {
     gravando = [for (final s in lista) if (s.gravando) s.rotulo];
   }
 
-  Future<void> reabre() async {
+  // O pacote baixado e conferido abre como administrador (o Windows pede a permissão), espera
+  // este programa fechar e instala.
+  Future<void> instala() async {
+    fase = _Fase.instalando;
+    desenha();
     String r;
     try {
-      r = await bind.mainGetCommon(key: 'izidesk-operador-reabre');
+      r = await bind.mainGetCommon(key: 'izidesk-operador-instala-a-nova');
     } catch (_) {
-      r = 'Não deu para abrir a versão nova. Ela já está no lugar: feche o Operador e abra de novo pelo atalho.';
+      r = 'O Operador não conseguiu abrir o pacote da versão nova.';
+    }
+    if (r == 'recusada') {
+      fase = _Fase.erro;
+      recusada = true;
+      desenha();
+      return;
     }
     if (r != 'ok') {
       fase = _Fase.erro;
       erro = r;
-      depoisDaTroca = true;
       desenha();
       return;
     }
-    izideskDiario('atualização: fechando para abrir a ${nova.versao}');
-    await Future.delayed(const Duration(milliseconds: 900));
-    // Fecha o programa inteiro (as sessões abertas são encerradas): o pacote novo espera este
-    // fechar e abre a versão nova.
-    exit(0);
+    fase = _Fase.abrindo;
+    desenha();
+    izideskDiario('atualização: fechando para instalar a ${nova.versao}');
+    await _fechaDeVez();
   }
 
   Future<void> acompanhaUmaVez() async {
-    // Uma consulta de cada vez: a resposta lenta não chama o reabre duas vezes.
-    if (consultando || encerrada || fase == _Fase.abrindo) return;
+    // Uma consulta de cada vez: a resposta lenta não chama o instalar duas vezes.
+    if (consultando || encerrada || fase == _Fase.instalando || fase == _Fase.abrindo) return;
     consultando = true;
     try {
       final s = jsonDecode(await bind.mainGetCommon(key: 'izidesk-operador-atualizacao'));
-      if (encerrada || acompanha == null || fase == _Fase.abrindo || s is! Map) return;
+      if (encerrada || acompanha == null || fase == _Fase.instalando || fase == _Fase.abrindo || s is! Map) {
+        return;
+      }
       if (s['baixado'] is int) baixado = s['baixado'] as int;
       if (s['total'] is int && (s['total'] as int) > 0) total = s['total'] as int;
       switch ((s['fase'] ?? '').toString()) {
@@ -246,15 +355,12 @@ void izideskAbreAtualizar(IzVersaoNova nova, List<String> daJanela) {
           break;
         case 'pronta':
           para();
-          fase = _Fase.abrindo;
-          desenha();
-          await reabre();
+          await instala();
           return;
         case 'erro':
           para();
           fase = _Fase.erro;
           erro = (s['erro'] ?? '').toString();
-          intacto = s['intacto'] != false;
           break;
         default:
           // Parado, sem erro: o trabalho foi cancelado. Volta à pergunta.
@@ -288,8 +394,7 @@ void izideskAbreAtualizar(IzVersaoNova nova, List<String> daJanela) {
     fase = _Fase.baixando;
     baixado = 0;
     erro = '';
-    intacto = true;
-    depoisDaTroca = false;
+    recusada = false;
     desenha();
     izideskDiario(sessoes.isEmpty
         ? 'atualização: o técnico pediu a ${nova.versao}'
@@ -326,7 +431,7 @@ void izideskAbreAtualizar(IzVersaoNova nova, List<String> daJanela) {
     void cancela() {
       if (fase != _Fase.baixando) return;
       bind.mainGetCommon(key: 'izidesk-operador-cancela').then((r) {
-        // "tarde": a troca já começou e segue até o fim; a janela continua acompanhando.
+        // "tarde": o pacote já está pronto; a janela segue para a instalação.
         if (r == 'tarde') return;
         izideskDiario('atualização: o técnico cancelou o download');
         fecha();
@@ -335,6 +440,12 @@ void izideskAbreAtualizar(IzVersaoNova nova, List<String> daJanela) {
       });
     }
 
+    final passos = [
+      'Baixar a versão ${nova.versao}',
+      'Conferir o arquivo',
+      'Instalar',
+      'Abrir o Operador de novo',
+    ];
     final Widget cartao;
     VoidCallback? aoConfirmar;
     VoidCallback? aoCancelar;
@@ -346,7 +457,7 @@ void izideskAbreAtualizar(IzVersaoNova nova, List<String> daJanela) {
         break;
       case _Fase.baixando:
         aoCancelar = cancela;
-        cartao = _andamento(c, nova,
+        cartao = _andamento(c, passos,
             etapa: 0,
             titulo: 'Baixando a versão ${nova.versao}',
             progresso: total > 0 ? (baixado / total).clamp(0.0, 1.0).toDouble() : 0,
@@ -354,22 +465,40 @@ void izideskAbreAtualizar(IzVersaoNova nova, List<String> daJanela) {
             aoCancelar: cancela);
         break;
       case _Fase.conferindo:
-        cartao = _andamento(c, nova,
+        cartao = _andamento(c, passos,
             etapa: 1,
             titulo: 'Conferindo o arquivo',
             texto: 'O tamanho, o SHA-256, a assinatura da IZITECH e o número da versão.');
         break;
-      case _Fase.abrindo:
-        cartao = _andamento(c, nova,
+      case _Fase.instalando:
+        cartao = _andamento(c, passos,
             etapa: 2,
+            titulo: 'Instalando a versão ${nova.versao}',
+            texto: 'O Windows pede a permissão de administrador.');
+        break;
+      case _Fase.abrindo:
+        cartao = _andamento(c, passos,
+            etapa: 3,
             titulo: 'Abrindo o Operador de novo',
-            texto: 'O Operador fecha e abre na versão ${nova.versao}.');
+            texto: 'O Operador abre na versão ${nova.versao}.');
         break;
       case _Fase.erro:
         aoConfirmar = comeca;
         aoCancelar = fecha;
-        cartao = _erro(c, nova, erro,
-            nadaTrocado: intacto && !depoisDaTroca, aoFechar: fecha, aoTentar: comeca);
+        cartao = recusada
+            ? _erro(c,
+                titulo: 'A atualização não aconteceu',
+                texto: 'O Windows não deu a permissão de administrador. '
+                    'Nada foi trocado: o Operador segue na ${nova.minha}.',
+                aoFechar: fecha,
+                aoTentar: comeca)
+            : _erro(c,
+                titulo: 'A atualização não deu certo',
+                texto: '${_comPonto(erro, 'A atualização parou no meio.')} '
+                    'Nada foi trocado: o Operador segue na ${nova.minha}.',
+                fino: 'O motivo fica no diário do Operador. Se acontecer de novo, fale com a IZITECH.',
+                aoFechar: fecha,
+                aoTentar: comeca);
         break;
     }
     return IzDialogo(
@@ -386,6 +515,240 @@ void izideskAbreAtualizar(IzVersaoNova nova, List<String> daJanela) {
     para();
   });
 }
+
+/// A instalação (o pacote novo) não deu certo e o Operador de antes abriu de novo: conta o motivo.
+void _abreFalhaDaInstalacao(String motivo, String versao) {
+  gFFI.dialogManager.dismissByTag(_kTag);
+  gFFI.dialogManager.show((setState, close, context) {
+    final c = IzCores.of(context);
+    return IzDialogo(
+      aoConfirmar: close,
+      aoCancelar: close,
+      corpo: IzTeclas(
+        aoConfirmar: close,
+        aoCancelar: close,
+        filho: izVeu(
+            context,
+            _erro(c,
+                titulo: 'A atualização não deu certo',
+                texto: '${_comPonto(motivo, 'A instalação parou no meio.')} '
+                    'Nada foi trocado: o Operador segue na $versao.',
+                fino: 'O motivo fica no diário do Operador. Se acontecer de novo, fale com a IZITECH.',
+                aoFechar: close)),
+      ),
+    );
+  }, tag: _kTag);
+}
+
+String _comPonto(String texto, String seVazio) {
+  var t = texto.trim().isEmpty ? seVazio : texto.trim();
+  if (!RegExp(r'[.!?]$').hasMatch(t)) t = '$t.';
+  return t;
+}
+
+// ---------------------------------------------------------------- a janela de instalação
+
+enum _FaseDaInstalacao { pergunta, instalando, abrindo, erro }
+
+/// Abre a janela de instalação (o clique no botão Instalar do portátil).
+void izideskAbreInstalar(List<String> daJanela) {
+  var fase = _FaseDaInstalacao.pergunta;
+  var etapa = 0;
+  var erro = '';
+  var recusada = false;
+  var area = true;
+  var menu = true;
+  var sessoes = List<String>.from(daJanela);
+  var gravando = <String>[];
+  var encerrada = false;
+  var consultando = false;
+  var conferindoSessoes = false;
+  Timer? acompanha;
+  StateSetter? redesenha;
+
+  void desenha() {
+    if (!encerrada) redesenha?.call(() {});
+  }
+
+  void para() {
+    acompanha?.cancel();
+    acompanha = null;
+  }
+
+  Future<void> atualizaSessoes() async {
+    final lista = await _sessoesDoPrograma();
+    if (lista == null) return;
+    sessoes = [for (final s in lista) s.rotulo];
+    gravando = [for (final s in lista) if (s.gravando) s.rotulo];
+  }
+
+  Future<void> abreOInstalado() async {
+    fase = _FaseDaInstalacao.abrindo;
+    etapa = 3;
+    desenha();
+    String r;
+    try {
+      r = await bind.mainGetCommon(key: 'izidesk-operador-abre-instalado');
+    } catch (_) {
+      r = 'O IZIDESK Operador instalado não abriu. Abra pelo atalho da Área de Trabalho.';
+    }
+    if (r != 'ok') {
+      fase = _FaseDaInstalacao.erro;
+      erro = r;
+      desenha();
+      return;
+    }
+    await _fechaDeVez();
+  }
+
+  Future<void> acompanhaUmaVez() async {
+    if (consultando || encerrada || fase != _FaseDaInstalacao.instalando) return;
+    consultando = true;
+    try {
+      final s = jsonDecode(await bind.mainGetCommon(key: 'izidesk-operador-instalacao'));
+      if (encerrada || acompanha == null || fase != _FaseDaInstalacao.instalando || s is! Map) return;
+      final passo = s['passo'] is int ? s['passo'] as int : 0;
+      switch ((s['fase'] ?? '').toString()) {
+        case 'pronto':
+          para();
+          await abreOInstalado();
+          return;
+        case 'erro':
+          para();
+          fase = _FaseDaInstalacao.erro;
+          erro = (s['erro'] ?? '').toString();
+          break;
+        default:
+          // 1 e 2: copiando; 3: os atalhos (a permissão já foi dada).
+          etapa = passo >= 3 ? 2 : (passo >= 1 ? 1 : 0);
+          break;
+      }
+      desenha();
+    } catch (_) {
+    } finally {
+      consultando = false;
+    }
+  }
+
+  Future<void> comeca() async {
+    if (encerrada || conferindoSessoes) return;
+    if (fase != _FaseDaInstalacao.pergunta && fase != _FaseDaInstalacao.erro) return;
+    conferindoSessoes = true;
+    final avisadas = List<String>.from(sessoes);
+    await atualizaSessoes();
+    conferindoSessoes = false;
+    if (encerrada) return;
+    if (gravando.isNotEmpty || sessoes.any((s) => !avisadas.contains(s))) {
+      fase = _FaseDaInstalacao.pergunta;
+      desenha();
+      return;
+    }
+    fase = _FaseDaInstalacao.instalando;
+    etapa = 0;
+    erro = '';
+    recusada = false;
+    desenha();
+    izideskDiario(sessoes.isEmpty
+        ? 'instalação: o técnico pediu'
+        : 'instalação: o técnico pediu, encerrando ${sessoes.join(', ')}');
+    String r;
+    try {
+      r = await bind.mainGetCommon(key: 'izidesk-operador-instala:${area ? 1 : 0}|${menu ? 1 : 0}');
+    } catch (_) {
+      r = 'O Operador não conseguiu começar a instalação.';
+    }
+    if (encerrada) return;
+    if (r == 'recusada') {
+      fase = _FaseDaInstalacao.erro;
+      recusada = true;
+      desenha();
+      return;
+    }
+    if (r != 'ok') {
+      fase = _FaseDaInstalacao.erro;
+      erro = r;
+      desenha();
+      return;
+    }
+    etapa = 1;
+    desenha();
+    para();
+    acompanha = Timer.periodic(const Duration(milliseconds: 300), (_) => acompanhaUmaVez());
+  }
+
+  atualizaSessoes().then((_) => desenha());
+
+  gFFI.dialogManager.dismissByTag(_kTagInstalar);
+  gFFI.dialogManager.show((setState, close, context) {
+    redesenha = setState;
+    final c = IzCores.of(context);
+    void fecha() {
+      para();
+      close();
+    }
+
+    const passos = [
+      'Pedir a permissão do Windows',
+      'Copiar os arquivos',
+      'Criar os atalhos',
+      'Abrir o Operador instalado',
+    ];
+    final Widget cartao;
+    VoidCallback? aoConfirmar;
+    VoidCallback? aoCancelar;
+    switch (fase) {
+      case _FaseDaInstalacao.pergunta:
+        aoConfirmar = gravando.isEmpty ? comeca : null;
+        aoCancelar = fecha;
+        cartao = _perguntaDeInstalar(c, sessoes, gravando,
+            area: area,
+            menu: menu,
+            aoMudarArea: (v) => setState(() => area = v),
+            aoMudarMenu: (v) => setState(() => menu = v),
+            aoAgoraNao: fecha,
+            aoInstalar: comeca);
+        break;
+      case _FaseDaInstalacao.instalando:
+      case _FaseDaInstalacao.abrindo:
+        cartao = _andamento(c, passos,
+            etapa: etapa, titulo: 'Instalando o IZIDESK Operador', texto: 'Leva alguns segundos.');
+        break;
+      case _FaseDaInstalacao.erro:
+        aoConfirmar = comeca;
+        aoCancelar = fecha;
+        cartao = recusada
+            ? _erro(c,
+                titulo: 'A instalação não aconteceu',
+                texto: 'O Windows não deu a permissão de administrador. '
+                    'Nada foi instalado: o Operador segue portátil.',
+                fino: 'Para instalar, é preciso uma conta de administrador deste computador.',
+                aoFechar: fecha,
+                aoTentar: comeca)
+            : _erro(c,
+                titulo: 'A instalação não aconteceu',
+                texto: '${_comPonto(erro, 'A instalação parou no meio.')} '
+                    'Nada foi instalado: o Operador segue portátil.',
+                fino: 'O motivo fica no diário do Operador. Se acontecer de novo, fale com a IZITECH.',
+                aoFechar: fecha,
+                aoTentar: comeca);
+        break;
+    }
+    return IzDialogo(
+      aoConfirmar: aoConfirmar,
+      aoCancelar: aoCancelar,
+      corpo: IzTeclas(
+        aoConfirmar: aoConfirmar,
+        aoCancelar: aoCancelar,
+        filho: izVeu(context, cartao),
+      ),
+    );
+  }, tag: _kTagInstalar).whenComplete(() {
+    encerrada = true;
+    para();
+  });
+}
+
+// ---------------------------------------------------------------- peças das janelas
 
 Widget _cabecalhoDoDialogo(IzCores c,
     {required String icone, bool ruim = false, required String titulo, required String texto}) {
@@ -421,7 +784,20 @@ Widget _caixa(IzCores c, Widget filho, {double largura = 470}) => Container(
       child: filho,
     );
 
-/// "Este computador" e "Versão nova", lado a lado.
+/// A nota com o escudo: o Windows vai pedir a permissão de administrador.
+Widget _nota(IzCores c, String texto) => Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(padding: const EdgeInsets.only(top: 1), child: izIcone('escudoCerto', 14, c.apagado)),
+          const SizedBox(width: 8),
+          Expanded(child: Text(texto, style: izTexto(12, c.apagado, lh: 17))),
+        ],
+      ),
+    );
+
+/// "Este computador" e "Versão nova", lado a lado. A versão da Homologação ganha a etiqueta.
 Widget _versoes(IzCores c, IzVersaoNova nova) {
   Widget caixa(String rotulo, String versao, bool destaque) => Expanded(
         child: Container(
@@ -434,23 +810,43 @@ Widget _versoes(IzCores c, IzVersaoNova nova) {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(rotulo.toUpperCase(),
-                  style: izTexto(11, c.apagado, w: FontWeight.w700, ls: 0.66)),
+              Text(rotulo.toUpperCase(), style: izTexto(11, c.apagado, w: FontWeight.w700, ls: 0.66)),
               const SizedBox(height: 2),
               Text(versao.isEmpty ? '—' : versao,
                   style: izTexto(14, destaque ? c.ciano : c.texto, w: FontWeight.w700, mono: true)),
+              if (destaque && nova.homologacao)
+                Container(
+                  margin: const EdgeInsets.only(top: 5),
+                  padding: const EdgeInsets.fromLTRB(6, 1, 7, 1),
+                  decoration: BoxDecoration(
+                    color: c.surf,
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: c.ciano, width: 1),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      izIcone('frasco', 11, c.ciano),
+                      const SizedBox(width: 4),
+                      Text('HOMOLOGAÇÃO', style: izTexto(10.6, c.ciano, w: FontWeight.w700, ls: 0.42)),
+                    ],
+                  ),
+                ),
             ],
           ),
         ),
       );
   return Padding(
     padding: const EdgeInsets.only(top: 14),
-    child: Row(
-      children: [
-        caixa('Este computador', nova.minha, false),
-        const SizedBox(width: 10),
-        caixa('Versão nova', nova.versao, true),
-      ],
+    child: IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          caixa('Este computador', nova.minha, false),
+          const SizedBox(width: 10),
+          caixa('Versão nova', nova.versao, true),
+        ],
+      ),
     ),
   );
 }
@@ -459,7 +855,7 @@ String _lista(List<String> nomes) => nomes.length <= 1
     ? nomes.join()
     : '${nomes.sublist(0, nomes.length - 1).join(', ')} e ${nomes.last}';
 
-/// A faixa vermelha da pergunta: as sessões que serão encerradas, ou a gravação que trava.
+/// A faixa vermelha: as sessões que serão encerradas, ou a gravação que trava.
 Widget _faixa(IzCores c, String forte, String resto) => Container(
       margin: const EdgeInsets.only(top: 12),
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
@@ -488,8 +884,28 @@ Widget _faixa(IzCores c, String forte, String resto) => Container(
       ),
     );
 
+/// A faixa das sessões (ou da gravação), igual na atualização e na instalação.
+Widget? _faixaDasSessoes(IzCores c, List<String> sessoes, List<String> gravando, String acao) {
+  if (gravando.isNotEmpty) {
+    return _faixa(
+        c,
+        gravando.length == 1
+            ? 'A sessão ${gravando.first} está sendo gravada. '
+            : 'As sessões ${_lista(gravando)} estão sendo gravadas. ',
+        'Pare a gravação antes de $acao: fechar agora estragaria o arquivo.');
+  }
+  if (sessoes.isNotEmpty) {
+    return _faixa(
+        c,
+        sessoes.length == 1 ? '1 sessão aberta será encerrada: ' : '${sessoes.length} sessões abertas serão encerradas: ',
+        '${_lista(sessoes)}. Nas Estações, o IZIDESK continua aberto.');
+  }
+  return null;
+}
+
 Widget _pergunta(IzCores c, IzVersaoNova nova, List<String> sessoes, List<String> gravando,
     {required VoidCallback aoAgoraNao, required VoidCallback aoAtualizar}) {
+  final faixa = _faixaDasSessoes(c, sessoes, gravando, 'atualizar');
   return _caixa(
     c,
     Column(
@@ -507,8 +923,7 @@ Widget _pergunta(IzCores c, IzVersaoNova nova, List<String> sessoes, List<String
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('O que muda nesta versão',
-                    style: izTexto(12, c.texto, w: FontWeight.w700)),
+                Text('O que muda nesta versão', style: izTexto(12, c.texto, w: FontWeight.w700)),
                 const SizedBox(height: 4),
                 for (final linha in nova.notas)
                   Padding(
@@ -524,35 +939,110 @@ Widget _pergunta(IzCores c, IzVersaoNova nova, List<String> sessoes, List<String
               ],
             ),
           ),
-        // Fechar agora estragaria o arquivo da gravação: a atualização espera ela parar.
-        if (gravando.isNotEmpty)
-          _faixa(
-              c,
-              gravando.length == 1
-                  ? 'A sessão ${gravando.first} está sendo gravada. '
-                  : 'As sessões ${_lista(gravando)} estão sendo gravadas. ',
-              'Pare a gravação antes de atualizar: fechar agora estragaria o arquivo.')
-        else if (sessoes.isNotEmpty)
-          _faixa(
-              c,
-              sessoes.length == 1
-                  ? '1 sessão aberta será encerrada: '
-                  : '${sessoes.length} sessões abertas serão encerradas: ',
-              '${_lista(sessoes)}. Nas Estações, o IZIDESK continua aberto.'),
+        _nota(c, 'Depois de conferir o arquivo, o Windows pede a permissão de administrador para instalar.'),
+        if (faixa != null) faixa,
         _botoes(c, [
           izBotao(c, 'Agora não', aoTocar: aoAgoraNao),
           izBotao(c, sessoes.isEmpty ? 'Atualizar' : 'Encerrar e atualizar',
-              aoTocar: gravando.isEmpty ? aoAtualizar : null,
-              tipo: IzTipoDeBotao.principal,
-              icone: 'baixar'),
+              aoTocar: gravando.isEmpty ? aoAtualizar : null, tipo: IzTipoDeBotao.principal, icone: 'baixar'),
         ]),
       ],
     ),
   );
 }
 
-/// O cartão do andamento: o ícone, o título, a barra (baixando) ou o texto, e as três etapas.
-Widget _andamento(IzCores c, IzVersaoNova nova,
+/// Uma caixa de marcar da janela de instalação (texto comum, como na amostra).
+Widget _marca(IzCores c, String texto, bool marcada, ValueChanged<bool> aoMudar) => IzSobre(
+      aoTocar: () => aoMudar(!marcada),
+      builder: (_) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 2),
+        child: Row(
+          children: [
+            Container(
+              width: 18,
+              height: 18,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: marcada ? c.ciano : c.surf,
+                borderRadius: BorderRadius.circular(5),
+                border: Border.all(color: marcada ? c.ciano : c.linha2, width: 2),
+              ),
+              child: marcada ? izIcone('certo', 12, c.cianoTinta) : null,
+            ),
+            const SizedBox(width: 10),
+            Expanded(child: Text(texto, style: izTexto(13.2, c.texto))),
+          ],
+        ),
+      ),
+    );
+
+Widget _perguntaDeInstalar(IzCores c, List<String> sessoes, List<String> gravando,
+    {required bool area,
+    required bool menu,
+    required ValueChanged<bool> aoMudarArea,
+    required ValueChanged<bool> aoMudarMenu,
+    required VoidCallback aoAgoraNao,
+    required VoidCallback aoInstalar}) {
+  final faixa = _faixaDasSessoes(c, sessoes, gravando, 'instalar');
+  return _caixa(
+    c,
+    Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _cabecalhoDoDialogo(c,
+            icone: 'instalar',
+            titulo: 'Instalar o IZIDESK Operador',
+            texto: 'Ele fica instalado neste computador e passa a receber as atualizações da IZITECH. '
+                'O Operador fecha e abre de novo, já instalado.'),
+        Container(
+          margin: const EdgeInsets.only(top: 14),
+          padding: const EdgeInsets.fromLTRB(12, 9, 12, 9),
+          decoration: BoxDecoration(
+            color: c.surf2,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: c.linha, width: 1),
+          ),
+          child: Row(
+            children: [
+              izIcone('pasta', 16, c.ciano),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('ONDE FICA', style: izTexto(11, c.apagado, w: FontWeight.w700, ls: 0.66)),
+                    Text(_kPasta, style: izTexto(13, c.texto, w: FontWeight.w600, mono: true)),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Column(
+            children: [
+              _marca(c, 'Atalho na Área de Trabalho', area, aoMudarArea),
+              _marca(c, 'Atalho no menu Iniciar', menu, aoMudarMenu),
+            ],
+          ),
+        ),
+        _nota(c,
+            'O Windows vai pedir a permissão de administrador. As Estações, os favoritos e as miniaturas continuam os mesmos.'),
+        if (faixa != null) faixa,
+        _botoes(c, [
+          izBotao(c, 'Agora não', aoTocar: aoAgoraNao),
+          izBotao(c, sessoes.isEmpty ? 'Instalar' : 'Encerrar e instalar',
+              aoTocar: gravando.isEmpty ? aoInstalar : null, tipo: IzTipoDeBotao.principal, icone: 'instalar'),
+        ]),
+      ],
+    ),
+  );
+}
+
+/// O cartão do andamento: o ícone, o título, a barra (baixando) ou o texto, e as etapas.
+Widget _andamento(IzCores c, List<String> passos,
     {required int etapa,
     required String titulo,
     String? texto,
@@ -567,7 +1057,7 @@ Widget _andamento(IzCores c, IzVersaoNova nova,
       texto: texto,
       progresso: progresso,
       mb: mb,
-      versao: nova.versao,
+      passos: passos,
       aoCancelar: aoCancelar,
     ),
     largura: 420,
@@ -580,7 +1070,7 @@ class _IzAndamento extends StatefulWidget {
   final String? texto;
   final double? progresso;
   final String? mb;
-  final String versao;
+  final List<String> passos;
   final VoidCallback? aoCancelar;
   const _IzAndamento({
     Key? key,
@@ -589,7 +1079,7 @@ class _IzAndamento extends StatefulWidget {
     required this.texto,
     required this.progresso,
     required this.mb,
-    required this.versao,
+    required this.passos,
     required this.aoCancelar,
   }) : super(key: key);
 
@@ -641,8 +1131,7 @@ class _IzAndamentoState extends State<_IzAndamento> with SingleTickerProviderSta
         children: [
           marca,
           const SizedBox(width: 10),
-          Text(texto,
-              style: izTexto(13, feita || agora ? c.texto : c.apagado, w: FontWeight.w600)),
+          Text(texto, style: izTexto(13, feita || agora ? c.texto : c.apagado, w: FontWeight.w600)),
         ],
       ),
     );
@@ -665,8 +1154,7 @@ class _IzAndamentoState extends State<_IzAndamento> with SingleTickerProviderSta
               : RotationTransition(turns: _gira, child: izIcone('girando', 21, c.ciano)),
         ),
         const SizedBox(height: 12),
-        Text(widget.titulo,
-            textAlign: TextAlign.center, style: izTexto(16, c.texto, w: FontWeight.w800)),
+        Text(widget.titulo, textAlign: TextAlign.center, style: izTexto(16, c.texto, w: FontWeight.w800)),
         if (baixando) ...[
           Container(
             height: 8,
@@ -676,27 +1164,22 @@ class _IzAndamentoState extends State<_IzAndamento> with SingleTickerProviderSta
             child: FractionallySizedBox(
               widthFactor: widget.progresso!,
               child: Container(
-                decoration:
-                    BoxDecoration(color: c.ciano, borderRadius: BorderRadius.circular(999)),
+                decoration: BoxDecoration(color: c.ciano, borderRadius: BorderRadius.circular(999)),
               ),
             ),
           ),
-          Text(widget.mb ?? '',
-              style: izTexto(12.4, c.apagado, w: FontWeight.w600, mono: true)),
+          Text(widget.mb ?? '', style: izTexto(12.4, c.apagado, w: FontWeight.w600, mono: true)),
         ],
         if (widget.texto != null) ...[
           const SizedBox(height: 6),
-          Text(widget.texto!,
-              textAlign: TextAlign.center, style: izTexto(13.2, c.texto2, lh: 19)),
+          Text(widget.texto!, textAlign: TextAlign.center, style: izTexto(13.2, c.texto2, lh: 19)),
         ],
         const SizedBox(height: 7),
         Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-            _etapa(c, 'Baixar a versão ${widget.versao}', 0),
-            _etapa(c, 'Conferir o arquivo', 1),
-            _etapa(c, 'Abrir o Operador de novo', 2),
+            for (var i = 0; i < widget.passos.length; i++) _etapa(c, widget.passos[i], i),
           ],
         ),
         if (widget.aoCancelar != null)
@@ -709,29 +1192,28 @@ class _IzAndamentoState extends State<_IzAndamento> with SingleTickerProviderSta
   }
 }
 
-Widget _erro(IzCores c, IzVersaoNova nova, String erro,
-    {required bool nadaTrocado, required VoidCallback aoFechar, required VoidCallback aoTentar}) {
-  var motivo = erro.trim().isEmpty ? 'A atualização parou no meio.' : erro.trim();
-  if (!RegExp(r'[.!?]$').hasMatch(motivo)) motivo = '$motivo.';
-  final texto =
-      nadaTrocado ? '$motivo Nada foi trocado: o Operador segue na ${nova.minha}.' : motivo;
+Widget _erro(IzCores c,
+    {required String titulo,
+    required String texto,
+    String? fino,
+    required VoidCallback aoFechar,
+    VoidCallback? aoTentar}) {
   return _caixa(
     c,
     Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _cabecalhoDoDialogo(c,
-            icone: 'alerta', ruim: true, titulo: 'A atualização não deu certo', texto: texto),
-        Padding(
-          padding: const EdgeInsets.only(top: 12),
-          child: Text('O motivo fica no diário do Operador. Se acontecer de novo, fale com a IZITECH.',
-              style: izTexto(12.2, c.apagado, lh: 17)),
-        ),
+        _cabecalhoDoDialogo(c, icone: 'alerta', ruim: true, titulo: titulo, texto: texto),
+        if (fino != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: Text(fino, style: izTexto(12.2, c.apagado, lh: 17)),
+          ),
         _botoes(c, [
           izBotao(c, 'Fechar', aoTocar: aoFechar),
-          izBotao(c, 'Tentar de novo',
-              aoTocar: aoTentar, tipo: IzTipoDeBotao.principal, icone: 'tentarDeNovo'),
+          if (aoTentar != null)
+            izBotao(c, 'Tentar de novo', aoTocar: aoTentar, tipo: IzTipoDeBotao.principal, icone: 'tentarDeNovo'),
         ]),
       ],
     ),
@@ -741,16 +1223,16 @@ Widget _erro(IzCores c, IzVersaoNova nova, String erro,
 
 // ---------------------------------------------------------------- o aviso no canto
 
-/// "Operador atualizado — Esta é a versão X." no canto de baixo, depois da troca. Some sozinho.
+/// "Operador atualizado" ou "IZIDESK Operador instalado", no canto de baixo. Some sozinho.
 class IzideskAvisoDeAtualizado extends StatelessWidget {
   const IzideskAvisoDeAtualizado({Key? key}) : super(key: key);
 
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<String?>(
+    return ValueListenableBuilder<IzAvisoDoCanto?>(
       valueListenable: izideskOperadorAtualizado,
-      builder: (context, versao, _) {
-        if (versao == null) return const SizedBox.shrink();
+      builder: (context, aviso, _) {
+        if (aviso == null) return const SizedBox.shrink();
         final c = IzCores.of(context);
         return ValueListenableBuilder<double>(
           valueListenable: izideskEscala,
@@ -789,11 +1271,9 @@ class IzideskAvisoDeAtualizado extends StatelessWidget {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text('Operador atualizado',
-                              style: izTexto(13.6, c.texto, w: FontWeight.w800, lh: 18)),
+                          Text(aviso.titulo, style: izTexto(13.6, c.texto, w: FontWeight.w800, lh: 18)),
                           const SizedBox(height: 2),
-                          Text('Esta é a versão $versao.',
-                              style: izTexto(12.4, c.texto2, lh: 17)),
+                          Text(aviso.texto, style: izTexto(12.4, c.texto2, lh: 17)),
                         ],
                       ),
                     ),
