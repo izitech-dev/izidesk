@@ -27,6 +27,8 @@ const IZIDESK_PACOTE_ENV_KEY: &str = "IZIDESK_PACOTE";
 const ARG_ESPERA: &str = "--izidesk-espera";
 /// IZIDESK: só descompactar na pasta dada (o Operador instalado, como administrador, pede).
 const ARG_EXTRAI: &str = "--izidesk-extrai";
+/// IZIDESK: instalar o Operador a partir deste pacote (o portátil, como administrador, pede).
+const ARG_INSTALA_PACOTE: &str = "--izidesk-instala-pacote";
 #[cfg(windows)]
 const SET_FOREGROUND_WINDOW_ENV_KEY: &str = "SET_FOREGROUND_WINDOW";
 
@@ -212,10 +214,11 @@ struct NaoAbriu {
 }
 
 /// O arquivo está preso por outro programa (o anterior ainda aberto): vale esperar e tentar de
-/// novo. 32 e 33: em uso; 5: acesso negado num arquivo que já existe (um programa rodando).
+/// novo. 32 e 33: em uso; 1224: mapeado na memória de um programa; 5: acesso negado num arquivo
+/// que já existe (um programa rodando).
 fn esta_preso(erro: &std::io::Error, arquivo: &Path) -> bool {
     match erro.raw_os_error() {
-        Some(32) | Some(33) => true,
+        Some(32) | Some(33) | Some(1224) => true,
         Some(5) => arquivo.exists(),
         _ => false,
     }
@@ -283,7 +286,9 @@ fn setup(
     // ou com outro erro (antivírus, disco cheio, pacote danificado), nada abre e a marca da versão
     // NÃO é gravada: abrir de novo termina o trabalho. Antes, o erro era ignorado e a marca
     // gravada mesmo assim: a pasta dizia "versão nova" com arquivos da antiga.
-    let inicio = std::time::Instant::now();
+    // O prazo conta da primeira falha: numa máquina lenta, só a primeira passada (descompactar
+    // tudo) já leva mais que isso.
+    let mut primeira_falha: Option<std::time::Instant> = None;
     let mut pendentes: Vec<&bin_reader::BinaryData> = reader.files.iter().collect();
     loop {
         let mut falhas = Vec::new();
@@ -295,10 +300,11 @@ fn setup(
         if falhas.is_empty() {
             break;
         }
+        let desde = *primeira_falha.get_or_insert_with(std::time::Instant::now);
         let todos_presos = falhas
             .iter()
             .all(|(arquivo, erro)| esta_preso(erro, &dir.join(&arquivo.path)));
-        if !todos_presos || inicio.elapsed() > std::time::Duration::from_secs(10) {
+        if !todos_presos || desde.elapsed() > std::time::Duration::from_secs(10) {
             eprintln!("{} file(s) could not be written; not starting", falhas.len());
             if todos_presos {
                 return Err(NaoAbriu {
@@ -489,6 +495,54 @@ fn main() -> Result<(), String> {
             Err(falha) => nao_abriu(falha, false),
         };
     }
+    // IZIDESK (07/12/2026, auditoria): `--izidesk-instala-pacote <pid> <pedido> <opções>`. O
+    // Operador portátil pede a permissão do Windows para ESTE arquivo (e não para a pasta
+    // descompactada, que é do usuário). Ele descompacta direto em
+    // `<Arquivos de Programas>\IZIDESK-Operador.atualizacao\programa` (o caminho é calculado aqui,
+    // nunca recebido), abre o programa de lá para instalar e espera ele terminar: a janela do
+    // portátil acompanha este processo. Uma falha aqui vai para o andamento, no registro.
+    #[cfg(windows)]
+    if primeiro == ARG_INSTALA_PACOTE {
+        let pedido = args
+            .get(2)
+            .map(|p| p.trim().to_lowercase())
+            .filter(|p| p.len() == 32 && p.chars().all(|c| c.is_ascii_hexdigit()));
+        let falhou = |motivo: String| {
+            if let Some(pedido) = &pedido {
+                win::conta_a_falha_da_instalacao(pedido, &motivo);
+            }
+            nao_abriu(
+                NaoAbriu {
+                    motivo,
+                    o_que_fazer: "",
+                },
+                false,
+            )
+        };
+        if !eh_o_operador(&reader.exe) {
+            return falhou("Este pacote não é o do IZIDESK Operador.".to_owned());
+        }
+        let Some(area) = win::pasta_da_atualizacao_do_operador() else {
+            return falhou("Não deu para achar a pasta Arquivos de Programas.".to_owned());
+        };
+        let _ = std::fs::remove_dir_all(&area);
+        let mut ui = false;
+        let exe = match setup(reader, Some(area.join("programa")), true, &args, &mut ui) {
+            Ok(exe) => exe,
+            Err(falha) => return falhou(falha.motivo),
+        };
+        let mut resto = vec!["--izidesk-instala-operador".to_owned()];
+        resto.extend(args.iter().skip(1).cloned());
+        return match Command::new(&exe)
+            .args(&resto)
+            .current_dir(win::pasta_do_sistema())
+            .status()
+        {
+            Ok(saida) if saida.success() => Ok(()),
+            Ok(saida) => Err(format!("a instalação terminou com o código {:?}", saida.code())),
+            Err(erro) => falhou(format!("O programa da versão nova não abriu ({}).", causa(&erro))),
+        };
+    }
     // IZIDESK (amostras operador-atualiza-v1 e operador-instalado-v1): o Operador portátil que está
     // se atualizando abre esta versão com "--izidesk-espera <pid>" e fecha. Espera ele fechar (até
     // 60 s) antes de descompactar, já com a tela de abertura. Passou do prazo, não abre nada (ele
@@ -603,6 +657,108 @@ mod win {
                 MB_OK | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND,
             )
         };
+    }
+
+    /// IZIDESK: a pasta do sistema (System32), pela API do Windows.
+    pub(super) fn pasta_do_sistema() -> std::path::PathBuf {
+        use winapi::um::sysinfoapi::GetSystemDirectoryW;
+        let mut texto = [0u16; 520];
+        let n = unsafe { GetSystemDirectoryW(texto.as_mut_ptr(), texto.len() as u32) } as usize;
+        if n == 0 || n >= texto.len() {
+            return std::path::PathBuf::from("C:\\Windows\\System32");
+        }
+        std::path::PathBuf::from(String::from_utf16_lossy(&texto[..n]))
+    }
+
+    /// IZIDESK: `<Arquivos de Programas>\IZIDESK-Operador.atualizacao`, pela API do Windows (nunca
+    /// pelo ambiente, que o usuário muda): a pasta de administrador em que o pacote descompacta.
+    pub(super) fn pasta_da_atualizacao_do_operador() -> Option<std::path::PathBuf> {
+        use winapi::um::{
+            combaseapi::CoTaskMemFree, knownfolders::FOLDERID_ProgramFiles,
+            shlobj::SHGetKnownFolderPath,
+        };
+        let mut texto: *mut u16 = std::ptr::null_mut();
+        let resultado = unsafe {
+            SHGetKnownFolderPath(&FOLDERID_ProgramFiles, 0, std::ptr::null_mut(), &mut texto)
+        };
+        if resultado < 0 || texto.is_null() {
+            if !texto.is_null() {
+                unsafe { CoTaskMemFree(texto as _) };
+            }
+            return None;
+        }
+        let pasta = unsafe {
+            let mut n = 0usize;
+            while *texto.add(n) != 0 {
+                n += 1;
+            }
+            String::from_utf16_lossy(std::slice::from_raw_parts(texto, n))
+        };
+        unsafe { CoTaskMemFree(texto as _) };
+        if pasta.trim().is_empty() {
+            return None;
+        }
+        Some(std::path::PathBuf::from(pasta).join("IZIDESK-Operador.atualizacao"))
+    }
+
+    /// IZIDESK: a instalação pelo pacote não deu certo antes de o programa de dentro começar: o
+    /// motivo vai para o andamento no registro (o mesmo lugar e formato que a janela do portátil
+    /// acompanha, com o número do pedido dela).
+    pub(super) fn conta_a_falha_da_instalacao(pedido: &str, motivo: &str) {
+        use winapi::{
+            shared::minwindef::HKEY,
+            um::{
+                winnt::{KEY_SET_VALUE, KEY_WOW64_64KEY, REG_OPTION_NON_VOLATILE, REG_SZ},
+                winreg::{RegCloseKey, RegCreateKeyExW, RegSetValueExW, HKEY_LOCAL_MACHINE},
+            },
+        };
+        let json = |s: &str| {
+            let mut saida = String::new();
+            for c in s.chars() {
+                match c {
+                    '"' => saida.push_str("\\\""),
+                    '\\' => saida.push_str("\\\\"),
+                    c if (c as u32) < 0x20 => saida.push(' '),
+                    c => saida.push(c),
+                }
+            }
+            saida
+        };
+        let texto = format!(
+            "{{\"pedido\":\"{}\",\"passo\":1,\"fase\":\"erro\",\"erro\":\"{}\"}}",
+            json(pedido),
+            json(motivo)
+        );
+        let largo = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+        let chave = largo("SOFTWARE\\IZITECH\\IZIDESK-Operador");
+        let nome = largo("Andamento");
+        let valor = largo(&texto);
+        unsafe {
+            let mut aberta: HKEY = std::ptr::null_mut();
+            if RegCreateKeyExW(
+                HKEY_LOCAL_MACHINE,
+                chave.as_ptr(),
+                0,
+                std::ptr::null_mut(),
+                REG_OPTION_NON_VOLATILE,
+                KEY_SET_VALUE | KEY_WOW64_64KEY,
+                std::ptr::null_mut(),
+                &mut aberta,
+                std::ptr::null_mut(),
+            ) != 0
+            {
+                return;
+            }
+            RegSetValueExW(
+                aberta,
+                nome.as_ptr(),
+                0,
+                REG_SZ,
+                valor.as_ptr() as *const u8,
+                (valor.len() * 2) as u32,
+            );
+            RegCloseKey(aberta);
+        }
     }
 
     /// Este processo roda na sessão 0 (a dos serviços e do sistema), onde ninguém vê a tela.

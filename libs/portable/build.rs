@@ -52,5 +52,10 @@ fn main() {
             }
             Ok(_) => {}
         }
+        // IZIDESK (07/12/2026, auditoria do Operador instalado): o pacote roda como administrador
+        // direto da pasta em que foi baixado (Downloads, por exemplo). As DLLs de que ele depende
+        // vêm só da pasta do sistema: uma DLL posta ao lado dele não é carregada. Vale do
+        // Windows 10 1607 em diante (antes, o Windows ignora a marca).
+        println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
     }
 }

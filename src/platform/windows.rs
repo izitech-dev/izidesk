@@ -3248,6 +3248,23 @@ pub(crate) fn izidesk_eleva(
     let arquivo = wide_string(&exe.to_string_lossy());
     let argumentos = wide_string(parametros);
     let trabalho = wide_string(&pasta.to_string_lossy());
+    // O ShellExecuteEx pede o COM iniciado nesta linha de execução (recomendação da Microsoft).
+    struct Com(bool);
+    impl Drop for Com {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { windows::Win32::System::Com::CoUninitialize() };
+            }
+        }
+    }
+    let _com = Com(unsafe {
+        windows::Win32::System::Com::CoInitializeEx(
+            None,
+            windows::Win32::System::Com::COINIT_APARTMENTTHREADED
+                | windows::Win32::System::Com::COINIT_DISABLE_OLE1DDE,
+        )
+    }
+    .is_ok());
     unsafe {
         let mut dona = winapi::um::winuser::GetForegroundWindow();
         let mut processo_da_dona: DWORD = 0;
@@ -3280,38 +3297,84 @@ pub(crate) fn izidesk_eleva(
 }
 
 /// IZIDESK Operador: uma instalação de cada vez no computador (instalar, atualizar, desinstalar),
-/// mesmo com dois técnicos em contas diferentes. Sai junto com o processo.
-pub(crate) struct IzideskTrava(usize);
+/// mesmo com dois técnicos em contas diferentes. É um arquivo aberto só por quem tem a vez, direto
+/// em Arquivos de Programas: lá só administrador cria arquivo, então ninguém sem permissão segura
+/// a vez antes (um nome de trava do Windows, ao contrário, qualquer usuário cria). Um processo que
+/// cai solta a vez sozinho; o arquivo sai quando a vez acaba.
+pub(crate) struct IzideskTrava {
+    arquivo: Option<std::fs::File>,
+    caminho: PathBuf,
+}
 
 impl Drop for IzideskTrava {
     fn drop(&mut self) {
-        unsafe {
-            winapi::um::synchapi::ReleaseMutex(self.0 as HANDLE);
-            CloseHandle(self.0 as HANDLE);
-        }
+        drop(self.arquivo.take());
+        // Se outro já abriu (esperava a vez), o arquivo fica com ele: a remoção falha, e tudo bem.
+        let _ = std::fs::remove_file(&self.caminho);
     }
 }
 
 /// Espera a vez da instalação até [prazo_ms]. None: outra continua rodando.
 pub(crate) fn izidesk_trava_da_instalacao(prazo_ms: u32) -> Option<IzideskTrava> {
-    use winapi::um::{
-        synchapi::{CreateMutexW, WaitForSingleObject},
-        winbase::{WAIT_ABANDONED, WAIT_OBJECT_0},
-    };
-    let nome = wide_string("Global\\IZIDESK-Operador-Instalacao");
-    unsafe {
-        let trava = CreateMutexW(std::ptr::null_mut(), FALSE, nome.as_ptr());
-        if trava.is_null() {
-            return None;
-        }
-        let espera = WaitForSingleObject(trava, prazo_ms);
-        if espera == WAIT_OBJECT_0 || espera == WAIT_ABANDONED {
-            Some(IzideskTrava(trava as usize))
-        } else {
-            CloseHandle(trava);
-            None
+    use std::os::windows::fs::OpenOptionsExt;
+    let caminho = izidesk_pasta(IzideskPasta::ProgramFiles)
+        .ok()?
+        .join("IZIDESK-Operador.trava");
+    let inicio = Instant::now();
+    loop {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .share_mode(0)
+            .open(&caminho)
+        {
+            Ok(arquivo) => {
+                return Some(IzideskTrava {
+                    arquivo: Some(arquivo),
+                    caminho,
+                })
+            }
+            Err(_) if inicio.elapsed() < Duration::from_millis(prazo_ms as u64) => {
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            Err(_) => return None,
         }
     }
+}
+
+/// IZIDESK Operador: o processo [pid] ainda existe. Pela lista de processos do Windows, que não
+/// pede acesso a ele (o processo de outra conta pode não deixar ser aberto).
+pub(crate) fn izidesk_processo_existe(pid: u32) -> bool {
+    unsafe {
+        let Ok(lista) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            // sem a lista, a resposta segura é "existe": quem espera continua esperando até o prazo
+            return true;
+        };
+        let mut achou = false;
+        let mut entrada: PROCESSENTRY32W = std::mem::zeroed();
+        entrada.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        if Process32FirstW(lista, &mut entrada).is_ok() {
+            loop {
+                if entrada.th32ProcessID == pid {
+                    achou = true;
+                    break;
+                }
+                if Process32NextW(lista, &mut entrada).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = WinCloseHandle(lista);
+        achou
+    }
+}
+
+/// IZIDESK Operador: a janela do programa está aberta (a mesma que o runner do Flutter procura
+/// para não abrir duas: a classe dele e o nome do programa).
+pub(crate) fn izidesk_janela_do_programa_aberta() -> bool {
+    let classe = wide_string("FLUTTER_RUNNER_WIN32_WINDOW");
+    let titulo = wide_string(&crate::get_app_name());
+    unsafe { !FindWindowW(classe.as_ptr(), titulo.as_ptr()).is_null() }
 }
 
 pub fn check_super_user_permission() -> ResultType<bool> {
