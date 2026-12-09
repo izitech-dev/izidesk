@@ -68,8 +68,11 @@ const SEM_JANELA: u32 = 0x0800_0000; // CREATE_NO_WINDOW
 const TAREFA_DO_VIGIA: &str = "IZIDESK Atualizacao";
 const VIGIA: &str = "IZIDESK-Vigia.exe";
 const CAMINHO_DA_OFERTA: &str = "/api/public/izidesk/v2/atualizacao?versao=";
-/// A primeira compilação que sabe se atualizar: nenhuma anterior é instalada por aqui.
-const PISO_DA_COMPILACAO: u64 = 28;
+/// Nenhuma compilação anterior a esta é instalada por aqui. A 28 foi a primeira que sabe se
+/// atualizar; a partir da 30 a troca roda de Arquivos de Programas (09/12/2026). Voltar para a 28
+/// ou a 29 traria de volta a troca pelo AppData do sistema, que o Kaspersky barra, e elas não
+/// limpam a pasta nova. Uma 28 ou 29 só volta instalada na mão.
+const PISO_DA_COMPILACAO: u64 = 30;
 /// O prazo da versão nova para dar sinal de vida.
 const PRAZO_DA_VERSAO_NOVA: Duration = Duration::from_secs(300);
 /// Um vigia que não fechou o trabalho em uma hora parou no meio (queda de energia, antivírus).
@@ -296,68 +299,104 @@ fn prepara_area() -> bool {
     std::fs::create_dir_all(&a).is_ok() && !eh_link(&a)
 }
 
+/// Um vigia (desta versão ou de uma anterior, que tem o mesmo nome) está rodando agora.
+fn vigia_rodando() -> bool {
+    !crate::platform::get_pids_of_process_with_first_arg(VIGIA, "--izidesk-vigia").is_empty()
+}
+
+/// A tarefa do vigia existe: um trabalho dele em andamento, ou esperando o próximo início do
+/// Windows para tentar de novo a volta.
+fn tarefa_do_vigia_existe() -> bool {
+    roda_ok("schtasks.exe", &["/query", "/tn", TAREFA_DO_VIGIA])
+}
+
+/// A última versão oferecida pela Plataforma: a baixada dela fica, mesmo num batimento que falhou
+/// (sem ela, a faxina apagaria um download inteiro que seria feito de novo logo depois).
+static ULTIMA_OFERTA: Mutex<Option<String>> = Mutex::new(None);
+
 /// O que ficou de uma troca já encerrada sai, sem pressa: a versão nova descompactada pelo pacote
-/// (`programa`), a cópia da anterior com o vigia (`Anterior`) e as versões baixadas que não são a
-/// oferta de agora. A pasta de cima sai se ficar vazia. Também, uma vez, as sobras do caminho de
-/// até a 29: a cópia da anterior e as versões baixadas no perfil do sistema (o estado fica) e a
-/// pasta em que o pacote se descompactava como o sistema (a do alerta do Kaspersky), esta só se
-/// tiver a marca do pacote (`meta.toml`). Só é chamada fora de um trabalho do vigia; o que estiver
-/// preso (um processo ainda fechando) sai numa das próximas voltas.
-fn faxina_da_troca(manter: Option<&str>) {
+/// (`programa`), as versões baixadas que não são a oferta de agora nem a última, e a cópia da
+/// anterior com o vigia (`Anterior`), esta só depois de uma troca que deu certo (depois de uma
+/// volta, ela pode ser a única cópia boa do programa). A pasta de cima sai se ficar vazia. Também,
+/// uma vez, as sobras do caminho de até a 29: a cópia da anterior e as versões baixadas no perfil
+/// do sistema (o estado fica) e a pasta em que o pacote se descompactava como o sistema (a do
+/// alerta do Kaspersky), esta só se tiver a marca do pacote (`meta.toml`).
+///
+/// Nada sai com a fase em "aplicando" ou "voltando" (quem chama confere), com um vigia rodando ou
+/// com a tarefa dele existindo: a fase gravada pode ter sido encerrada pelo `resolve_travado`
+/// enquanto um vigia ainda trabalha (revisão de 09/12/2026). O que estiver preso (um processo
+/// ainda fechando) sai numa das próximas voltas.
+fn faxina_da_troca(fase: &str, manter: Option<&str>) {
     static SOBRAS_ANTIGAS_FORA: AtomicBool = AtomicBool::new(false);
-    let sai = |caminho: &Path| -> bool {
-        if eh_link(caminho) || !caminho.is_dir() {
-            return true;
-        }
-        std::fs::remove_dir_all(caminho).is_ok()
-    };
     let a = area();
-    if a != pasta() && a.is_dir() && !eh_link(&a) {
+    if a == pasta() {
+        return;
+    }
+    let ultima = ULTIMA_OFERTA.lock().ok().and_then(|u| u.clone());
+    let fica = |nome: &str| Some(nome) == manter || Some(nome) == ultima.as_deref();
+    let anterior_sai = matches!(fase, "" | "feita");
+
+    let mut na_area: Vec<PathBuf> = Vec::new();
+    let area_de_verdade = a.is_dir() && !eh_link(&a);
+    if area_de_verdade {
         if let Ok(lista) = std::fs::read_dir(&a) {
             for item in lista.flatten() {
                 let nome = item.file_name().to_string_lossy().to_string();
-                if nome == "programa" || nome == "Anterior" || (eh_versao(&nome) && Some(nome.as_str()) != manter) {
-                    sai(&item.path());
+                let caminho = item.path();
+                let sai = nome == "programa" || (nome == "Anterior" && anterior_sai) || (eh_versao(&nome) && !fica(&nome));
+                if sai && caminho.is_dir() && !eh_link(&caminho) {
+                    na_area.push(caminho);
                 }
             }
         }
-        std::fs::remove_dir(&a).ok(); // só sai vazia
     }
-    if a == pasta() || SOBRAS_ANTIGAS_FORA.load(Ordering::SeqCst) {
+    let mut antigas: Vec<PathBuf> = Vec::new();
+    if !SOBRAS_ANTIGAS_FORA.load(Ordering::SeqCst) {
+        if let Ok(lista) = std::fs::read_dir(pasta()) {
+            for item in lista.flatten() {
+                let nome = item.file_name().to_string_lossy().to_string();
+                let caminho = item.path();
+                if (nome == "Anterior" || eh_versao(&nome)) && caminho.is_dir() && !eh_link(&caminho) {
+                    antigas.push(caminho);
+                }
+            }
+        }
+        if let Some(local) = pasta().parent() {
+            let do_pacote = local.join(crate::get_app_name());
+            if !eh_link(&do_pacote) && do_pacote.join("meta.toml").is_file() {
+                antigas.push(do_pacote);
+            }
+        }
+        if antigas.is_empty() {
+            SOBRAS_ANTIGAS_FORA.store(true, Ordering::SeqCst);
+        }
+    }
+    if na_area.is_empty() && antigas.is_empty() {
+        if area_de_verdade {
+            std::fs::remove_dir(&a).ok(); // só sai vazia
+        }
         return;
     }
-    let mut tudo = true;
-    let mut saiu = false;
-    if let Ok(lista) = std::fs::read_dir(pasta()) {
-        for item in lista.flatten() {
-            let nome = item.file_name().to_string_lossy().to_string();
-            let caminho = item.path();
-            if (nome == "Anterior" || eh_versao(&nome)) && caminho.is_dir() && !eh_link(&caminho) {
-                if std::fs::remove_dir_all(&caminho).is_ok() {
-                    saiu = true;
-                } else {
-                    tudo = false;
-                }
-            }
+    if vigia_rodando() || tarefa_do_vigia_existe() {
+        return;
+    }
+    for caminho in &na_area {
+        std::fs::remove_dir_all(caminho).ok();
+    }
+    if area_de_verdade {
+        std::fs::remove_dir(&a).ok(); // só sai vazia
+    }
+    let mut todas_sairam = !antigas.is_empty();
+    for caminho in &antigas {
+        if std::fs::remove_dir_all(caminho).is_err() {
+            todas_sairam = false;
         }
     }
-    if let Some(local) = pasta().parent() {
-        let do_pacote = local.join(crate::get_app_name());
-        if !eh_link(&do_pacote) && do_pacote.join("meta.toml").is_file() {
-            if std::fs::remove_dir_all(&do_pacote).is_ok() {
-                saiu = true;
-            } else {
-                tudo = false;
-            }
-        }
-    }
-    if tudo {
+    if todas_sairam {
         SOBRAS_ANTIGAS_FORA.store(true, Ordering::SeqCst);
-        if saiu {
-            crate::izidesk_diario::estacao(
-                "atualização: saíram as sobras do caminho antigo (a cópia da anterior e a versão descompactada no perfil do sistema)",
-            );
-        }
+        crate::izidesk_diario::estacao(
+            "atualização: saíram as sobras do caminho antigo (a cópia da anterior e a versão descompactada no perfil do sistema)",
+        );
     }
 }
 
@@ -649,6 +688,11 @@ pub fn depois_do_batimento(estacao: &str, credencial: &str, dados: &Value, envia
         }
     }
     let oferta = oferta_de(dados);
+    if let Some(nova) = &oferta {
+        if let Ok(mut u) = ULTIMA_OFERTA.lock() {
+            *u = Some(nova.versao.clone());
+        }
+    }
     if let Ok(mut o) = OFERTA.lock() {
         *o = oferta.map(|x| OfertaAtual {
             oferta: x,
@@ -990,13 +1034,20 @@ fn resolve_travado(estado: &mut Estado) {
 
 fn laco_do_atualizador() {
     let mut tentar_depois: Option<(String, Instant)> = None;
+    let desde_que_subiu = Instant::now();
     loop {
         std::thread::sleep(RITMO);
 
-        // 0. Um trabalho do vigia em andamento (ou parado): antes de olhar a oferta.
+        // 0. Um trabalho do vigia em andamento (ou parado): antes de olhar a oferta. Parado é
+        //    passar de uma hora SEM um vigia rodando; depois de um início do Windows, o vigia
+        //    (tarefa de início) ganha 3 minutos para aparecer antes de o trabalho dele ser dado
+        //    como parado (revisão de 09/12/2026: o `desde` de uma volta repetida não anda).
         let mut estado = Estado::le();
         if matches!(estado.fase.as_str(), "aplicando" | "voltando") {
-            if agora() >= estado.desde + PRAZO_DO_VIGIA_PARADO {
+            if agora() >= estado.desde + PRAZO_DO_VIGIA_PARADO
+                && desde_que_subiu.elapsed() > Duration::from_secs(180)
+                && !vigia_rodando()
+            {
                 resolve_travado(&mut estado);
             }
             continue;
@@ -1005,7 +1056,7 @@ fn laco_do_atualizador() {
         // Fora de um trabalho do vigia: o que ficou da troca anterior sai (a versão baixada da
         // oferta de agora fica, para não ser baixada de novo).
         let oferta_de_agora = oferta_atual();
-        faxina_da_troca(oferta_de_agora.as_ref().map(|(o, _, _)| o.versao.as_str()));
+        faxina_da_troca(&estado.fase, oferta_de_agora.as_ref().map(|(o, _, _)| o.versao.as_str()));
 
         let Some((oferta, estacao, credencial)) = oferta_de_agora else {
             // A Plataforma parou de oferecer (pausa, canal trocado, já em dia) ou está sem resposta.
