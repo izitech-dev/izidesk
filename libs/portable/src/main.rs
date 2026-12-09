@@ -29,6 +29,9 @@ const ARG_ESPERA: &str = "--izidesk-espera";
 const ARG_EXTRAI: &str = "--izidesk-extrai";
 /// IZIDESK: instalar o Operador a partir deste pacote (o portátil, como administrador, pede).
 const ARG_INSTALA_PACOTE: &str = "--izidesk-instala-pacote";
+/// IZIDESK: a troca de versão do Cliente instalado (o vigia da atualização automática pede).
+#[cfg(windows)]
+const ARG_APLICA: &str = "--izidesk-aplica";
 #[cfg(windows)]
 const SET_FOREGROUND_WINDOW_ENV_KEY: &str = "SET_FOREGROUND_WINDOW";
 
@@ -598,6 +601,37 @@ fn main() -> Result<(), String> {
             }
         }
     }
+    // IZIDESK (09/12/2026, Kaspersky): `--izidesk-aplica` é a troca de versão do Cliente instalado,
+    // pedida pelo vigia da atualização automática, rodando como o sistema. Sem pasta dada, o pacote
+    // se descompactava no AppData do sistema, e a troca (parar o serviço, fechar o IZIDESK, copiar
+    // para Arquivos de Programas) rodava de lá: o Kaspersky barrou isso como
+    // "PDM:Trojan.Win32.Generic". Agora ele descompacta em
+    // `<Arquivos de Programas>\IZIDESK.atualizacao\programa`, pasta de administrador ao lado do
+    // programa instalado (o caminho é calculado aqui, nunca recebido), e a troca roda de lá. Vale
+    // também quando quem pede é o vigia das versões 28 e 29, que só sabe pedir `--izidesk-aplica`.
+    // Se essa pasta não der (sem permissão, disco cheio, um link no lugar), segue o caminho de
+    // antes, com uma leitura nova do pacote: a troca não deixa de acontecer por causa disso.
+    #[cfg(windows)]
+    let reader = if primeiro == ARG_APLICA && !eh_o_operador(&reader.exe) {
+        match win::pasta_da_troca_do_cliente() {
+            Some(programa) => {
+                let mut ui = false;
+                match setup(reader, Some(programa), true, &args, &mut ui) {
+                    Ok(exe) => {
+                        execute(exe, args, ui);
+                        return Ok(());
+                    }
+                    Err(falha) => {
+                        eprintln!("IZIDESK-MOTIVO: {} (segue pela pasta de antes)", falha.motivo);
+                        BinaryReader::new()?
+                    }
+                }
+            }
+            None => reader,
+        }
+    } else {
+        reader
+    };
     let click_setup = args.is_empty() && arg_exe.to_lowercase().ends_with("install.exe");
     #[cfg(windows)]
     let quick_support = args.is_empty() && win::is_quick_support_exe(&arg_exe);
@@ -726,6 +760,38 @@ mod win {
     /// IZIDESK: `<Arquivos de Programas>\IZIDESK-Operador.atualizacao`, pela API do Windows (nunca
     /// pelo ambiente, que o usuário muda): a pasta de administrador em que o pacote descompacta.
     pub(super) fn pasta_da_atualizacao_do_operador() -> Option<std::path::PathBuf> {
+        Some(arquivos_de_programas()?.join("IZIDESK-Operador.atualizacao"))
+    }
+
+    /// IZIDESK (09/12/2026, Kaspersky): `<Arquivos de Programas>\IZIDESK.atualizacao\programa`, em
+    /// que o pacote do Cliente descompacta a versão nova na troca automática. A pasta de cima é a
+    /// mesma em que o IZIDESK instalado guarda o que roda na atualização (`izidesk_atualiza.rs`).
+    /// Só administrador cria pasta em Arquivos de Programas: sem conseguir criar, ou se ela for um
+    /// link ou uma junção, None (e o pacote segue o caminho de antes).
+    pub(super) fn pasta_da_troca_do_cliente() -> Option<std::path::PathBuf> {
+        use std::os::windows::fs::MetadataExt;
+        let area = arquivos_de_programas()?.join("IZIDESK.atualizacao");
+        let eh_pasta_de_verdade = |caminho: &Path| {
+            fs::symlink_metadata(caminho)
+                .map(|m| m.is_dir() && m.file_attributes() & 0x400 == 0)
+                .unwrap_or(false)
+        };
+        if fs::symlink_metadata(&area).is_ok() && !eh_pasta_de_verdade(&area) {
+            return None;
+        }
+        fs::create_dir_all(&area).ok()?;
+        if !eh_pasta_de_verdade(&area) {
+            return None;
+        }
+        let programa = area.join("programa");
+        if fs::symlink_metadata(&programa).is_ok() && !eh_pasta_de_verdade(&programa) {
+            return None;
+        }
+        Some(programa)
+    }
+
+    /// IZIDESK: a pasta Arquivos de Programas, pela API do Windows.
+    fn arquivos_de_programas() -> Option<std::path::PathBuf> {
         use winapi::um::{
             combaseapi::CoTaskMemFree, knownfolders::FOLDERID_ProgramFiles,
             shlobj::SHGetKnownFolderPath,
@@ -751,7 +817,7 @@ mod win {
         if pasta.trim().is_empty() {
             return None;
         }
-        Some(std::path::PathBuf::from(pasta).join("IZIDESK-Operador.atualizacao"))
+        Some(std::path::PathBuf::from(pasta))
     }
 
     /// IZIDESK: a instalação pelo pacote não deu certo antes de o programa de dentro começar: o

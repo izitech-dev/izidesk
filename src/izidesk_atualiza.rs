@@ -23,9 +23,14 @@
 //! feita, voltou, falhou) e ao diário. Só a assinatura e o SHA-256 que não conferem bloqueiam uma
 //! versão nesta Estação; o resto (rede, disco, antivírus segurando um arquivo) tenta de novo.
 //!
-//! A pasta de trabalho fica no perfil do sistema (`System32\config\systemprofile\AppData\Local\
-//! IZIDESK-Atualizacao`), onde só o sistema e os administradores entram: nada do que o vigia roda
-//! como o sistema pode ser trocado por um usuário comum.
+//! O ESTADO (os .json e .txt) fica no perfil do sistema (`System32\config\systemprofile\AppData\
+//! Local\IZIDESK-Atualizacao`), onde só o sistema e os administradores entram. O que RODA (a versão
+//! baixada, a cópia da anterior com o vigia e a versão nova descompactada pelo pacote) fica em
+//! `<Arquivos de Programas>\IZIDESK.atualizacao`, ao lado do programa instalado, onde também só
+//! administrador grava (09/12/2026: o Kaspersky barrou como "Trojan genérico" a troca rodando de
+//! dentro do AppData do sistema). Nada do que o vigia roda como o sistema pode ser trocado por um
+//! usuário comum. O estado não mudou de lugar: as versões 28 e 29 leem e gravam nele, e o vigia
+//! delas conversa com a versão nova por esses arquivos.
 //!
 //! Aqui também mora a faxina do IZIDESK 1.x: o 1.23 instalava na mesma pasta e deixava o serviço do
 //! VNC na porta 5900, tarefas agendadas, um certificado raiz e arquivos com a credencial dele. Ela
@@ -248,14 +253,28 @@ fn pasta() -> PathBuf {
         .join("IZIDESK-Atualizacao")
 }
 
+/// Onde fica o que RODA na atualização: `<Arquivos de Programas>\IZIDESK.atualizacao` (a mesma
+/// pasta em que o pacote descompacta a versão nova, em `programa`). Pela API do Windows, nunca pelo
+/// ambiente. Sem ela (nunca visto), a pasta do estado, como até a 29.
+fn area() -> PathBuf {
+    static AREA: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    AREA.get_or_init(|| {
+        crate::platform::windows::izidesk_pasta(crate::platform::windows::IzideskPasta::ProgramFiles)
+            .ok()
+            .map(|p| p.join(format!("{}.atualizacao", crate::get_app_name())))
+    })
+    .clone()
+    .unwrap_or_else(pasta)
+}
+
 fn pasta_anterior() -> PathBuf {
-    pasta().join("Anterior")
+    area().join("Anterior")
 }
 
 /// A versão baixada fica numa pasta própria e com o nome de sempre (IZIDESK.exe): o pacote roda
 /// igual a uma cópia baixada pelo link.
 fn arquivo_da_versao(versao: &str) -> PathBuf {
-    pasta().join(versao).join("IZIDESK.exe")
+    area().join(versao).join("IZIDESK.exe")
 }
 
 fn prepara_pasta() -> bool {
@@ -265,6 +284,81 @@ fn prepara_pasta() -> bool {
         return false;
     }
     std::fs::create_dir_all(&p).is_ok()
+}
+
+/// A pasta do que roda, pronta (e nunca um link ou uma junção).
+fn prepara_area() -> bool {
+    let a = area();
+    if eh_link(&a) {
+        log::error!("IZIDESK: a pasta do que roda na atualização é um link; nada é feito");
+        return false;
+    }
+    std::fs::create_dir_all(&a).is_ok() && !eh_link(&a)
+}
+
+/// O que ficou de uma troca já encerrada sai, sem pressa: a versão nova descompactada pelo pacote
+/// (`programa`), a cópia da anterior com o vigia (`Anterior`) e as versões baixadas que não são a
+/// oferta de agora. A pasta de cima sai se ficar vazia. Também, uma vez, as sobras do caminho de
+/// até a 29: a cópia da anterior e as versões baixadas no perfil do sistema (o estado fica) e a
+/// pasta em que o pacote se descompactava como o sistema (a do alerta do Kaspersky), esta só se
+/// tiver a marca do pacote (`meta.toml`). Só é chamada fora de um trabalho do vigia; o que estiver
+/// preso (um processo ainda fechando) sai numa das próximas voltas.
+fn faxina_da_troca(manter: Option<&str>) {
+    static SOBRAS_ANTIGAS_FORA: AtomicBool = AtomicBool::new(false);
+    let sai = |caminho: &Path| -> bool {
+        if eh_link(caminho) || !caminho.is_dir() {
+            return true;
+        }
+        std::fs::remove_dir_all(caminho).is_ok()
+    };
+    let a = area();
+    if a != pasta() && a.is_dir() && !eh_link(&a) {
+        if let Ok(lista) = std::fs::read_dir(&a) {
+            for item in lista.flatten() {
+                let nome = item.file_name().to_string_lossy().to_string();
+                if nome == "programa" || nome == "Anterior" || (eh_versao(&nome) && Some(nome.as_str()) != manter) {
+                    sai(&item.path());
+                }
+            }
+        }
+        std::fs::remove_dir(&a).ok(); // só sai vazia
+    }
+    if a == pasta() || SOBRAS_ANTIGAS_FORA.load(Ordering::SeqCst) {
+        return;
+    }
+    let mut tudo = true;
+    let mut saiu = false;
+    if let Ok(lista) = std::fs::read_dir(pasta()) {
+        for item in lista.flatten() {
+            let nome = item.file_name().to_string_lossy().to_string();
+            let caminho = item.path();
+            if (nome == "Anterior" || eh_versao(&nome)) && caminho.is_dir() && !eh_link(&caminho) {
+                if std::fs::remove_dir_all(&caminho).is_ok() {
+                    saiu = true;
+                } else {
+                    tudo = false;
+                }
+            }
+        }
+    }
+    if let Some(local) = pasta().parent() {
+        let do_pacote = local.join(crate::get_app_name());
+        if !eh_link(&do_pacote) && do_pacote.join("meta.toml").is_file() {
+            if std::fs::remove_dir_all(&do_pacote).is_ok() {
+                saiu = true;
+            } else {
+                tudo = false;
+            }
+        }
+    }
+    if tudo {
+        SOBRAS_ANTIGAS_FORA.store(true, Ordering::SeqCst);
+        if saiu {
+            crate::izidesk_diario::estacao(
+                "atualização: saíram as sobras do caminho antigo (a cópia da anterior e a versão descompactada no perfil do sistema)",
+            );
+        }
+    }
 }
 
 fn grava_no_lugar(caminho: &Path, conteudo: &str) {
@@ -810,7 +904,7 @@ fn cria_a_tarefa_do_vigia(exe: &Path) -> bool {
 /// dizer que começou; sem isso, nada muda (a tentativa é refeita mais tarde, sem bloquear).
 fn liga_o_vigia(oferta: &Oferta) -> Result<(), String> {
     let (_, instalada, _, _) = crate::platform::get_install_info();
-    if !prepara_pasta() {
+    if !prepara_pasta() || !prepara_area() {
         return Err("não deu para preparar a pasta da atualização".to_owned());
     }
     let anterior = pasta_anterior();
@@ -908,7 +1002,12 @@ fn laco_do_atualizador() {
             continue;
         }
 
-        let Some((oferta, estacao, credencial)) = oferta_atual() else {
+        // Fora de um trabalho do vigia: o que ficou da troca anterior sai (a versão baixada da
+        // oferta de agora fica, para não ser baixada de novo).
+        let oferta_de_agora = oferta_atual();
+        faxina_da_troca(oferta_de_agora.as_ref().map(|(o, _, _)| o.versao.as_str()));
+
+        let Some((oferta, estacao, credencial)) = oferta_de_agora else {
             // A Plataforma parou de oferecer (pausa, canal trocado, já em dia) ou está sem resposta.
             limpa_relato();
             continue;
@@ -967,7 +1066,7 @@ fn laco_do_atualizador() {
         }
 
         // 3. O arquivo (o que já está na pasta e confere não é baixado de novo).
-        if !prepara_pasta() {
+        if !prepara_pasta() || !prepara_area() {
             continue;
         }
         let destino = arquivo_da_versao(&oferta.versao);
